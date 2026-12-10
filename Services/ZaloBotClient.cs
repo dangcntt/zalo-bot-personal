@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text;
 using System.Text.Json;
 using ZaloBotHSCB.Models;
@@ -224,15 +223,15 @@ public class ZaloBotClient
 
             if (i == 0)
             {
-                var headerHtml = $"<b>@{WebUtility.HtmlEncode(displayName)}</b>";
+                var headerHtml = $"<b>@{EscapeZaloHtml(displayName)}</b>";
                 var headerPlain = $"@{displayName}";
                 if (!string.IsNullOrWhiteSpace(cleanQuote))
                 {
-                    headerHtml += $"\n<i>💬 \"{WebUtility.HtmlEncode(cleanQuote)}\"</i>";
+                    headerHtml += $"\n<i>💬 \"{EscapeZaloHtml(cleanQuote)}\"</i>";
                     headerPlain += $"\n💬 \"{cleanQuote}\"";
                 }
 
-                var htmlPart = $"{headerHtml}\n\n{WebUtility.HtmlEncode(parts[0])}";
+                var htmlPart = $"{headerHtml}\n\n{EscapeZaloHtml(parts[0])}";
                 var plainPart = $"{headerPlain}\n\n{parts[0]}";
 
                 if (htmlPart.Length <= 1980)
@@ -322,6 +321,17 @@ public class ZaloBotClient
         {
             return (false, null, "image/jpeg", ex.Message);
         }
+    }
+
+    private static string EscapeZaloHtml(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+            return string.Empty;
+
+        return input
+            .Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;");
     }
 
     private static string DetectImageMimeType(byte[] bytes)

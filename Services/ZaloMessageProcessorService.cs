@@ -77,6 +77,11 @@ public partial class ZaloMessageProcessorService
             return;
 
         var isGroup = incoming.ChatType.Equals("GROUP", StringComparison.OrdinalIgnoreCase);
+        if (isGroup && string.IsNullOrWhiteSpace(_zaloClient.CachedBotName))
+        {
+            await _zaloClient.GetMeAsync(config.BotToken, ct);
+        }
+
         var rawQuestion = isImageEvent
             ? (string.IsNullOrWhiteSpace(incoming.Caption) ? incoming.Text : incoming.Caption)
             : incoming.Text;
@@ -695,6 +700,12 @@ public partial class ZaloMessageProcessorService
             text = replaced;
         }
 
+        if (mentionPrefix is not null && text.Contains(mentionPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            text = Regex.Replace(text, Regex.Escape(mentionPrefix), string.Empty, RegexOptions.IgnoreCase);
+            text = MultiSpaceRegex().Replace(text, " ").Trim(' ', ',', ':', '-', '\u00A0');
+        }
+
         return text;
     }
 
@@ -713,6 +724,9 @@ public partial class ZaloMessageProcessorService
 
     [GeneratedRegex(@"^@\S+[\s,:\-]*")]
     private static partial Regex LeadingMentionRegex();
+
+    [GeneratedRegex(@"[ \t]{2,}")]
+    private static partial Regex MultiSpaceRegex();
 
     [GeneratedRegex(@"^(?:(?:/(?:traloi|tl)\s+)?#?[Tt]?(?<num>\d{3,5}))\s+(?<reply>[\s\S]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QuickTicketReplyRegex();
