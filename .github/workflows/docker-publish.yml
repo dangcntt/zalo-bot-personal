@@ -3,6 +3,9 @@ name: Build and Publish Docker Image to GHCR
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - '.github/workflows/keep-alive.yml'
+      - '**.md'
   workflow_dispatch:
 
 env:

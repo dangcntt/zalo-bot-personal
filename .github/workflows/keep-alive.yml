@@ -1,0 +1,24 @@
+name: Keep Render Alive
+
+on:
+  schedule:
+    # Run every 8 minutes to stay safely under Render Free's 15-minute spin-down even with GitHub cron jitter
+    - cron: '*/8 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: keep-alive-render
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render /health endpoint
+        run: |
+          echo "Pinging Render health endpoint at $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          RESPONSE=$(curl --fail --silent --show-error --max-time 60 --retry 2 --retry-delay 5 https://zalo-bot-personal.onrender.com/health)
+          echo "Response: $RESPONSE"
