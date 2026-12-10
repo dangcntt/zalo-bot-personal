@@ -218,7 +218,7 @@ public partial class ZaloMessageProcessorService
                 "📎 Hiện Zalo Bot mới hỗ trợ đọc tin nhắn chữ và hình ảnh trực tiếp, chưa đọc được tệp đính kèm (PDF/Word/Excel/âm thanh...). Bạn chụp ảnh nội dung cần xem gửi lên hoặc dán văn bản để mình hỗ trợ ngay nhé!";
 
             var (unsupOk, unsupErr) = config.IsPersonalMode && isGroup
-                ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, incoming.FileName, unsupportedReply, ct)
+                ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, quotedPreview: null, unsupportedReply, ct)
                 : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, unsupportedReply, ct);
 
             await _db.ChatLogs.InsertOneAsync(new ChatLogModel
@@ -249,7 +249,7 @@ public partial class ZaloMessageProcessorService
                 _logger.LogWarning("Tải ảnh từ Zalo thất bại (ChatId={ChatId}): {Error}", incoming.ChatId, dl.Error);
                 const string dlErrReply = "⚠️ Mình chưa tải được hình ảnh vừa gửi (có thể ảnh quá lớn >10MB hoặc link hết hạn). Bạn gửi lại giúp mình nhé!";
                 var (errSentOk, errSentMsg) = config.IsPersonalMode && isGroup
-                    ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, cleanQuestion, dlErrReply, ct)
+                    ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, quotedPreview: null, dlErrReply, ct)
                     : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, dlErrReply, ct);
 
                 await _db.ChatLogs.InsertOneAsync(new ChatLogModel
@@ -296,14 +296,11 @@ public partial class ZaloMessageProcessorService
         string? sendErr;
         if (config.IsPersonalMode && isGroup)
         {
-            var quotePreview = isImageEvent
-                ? (string.IsNullOrWhiteSpace(cleanQuestion) ? "🖼️ [Hình ảnh]" : $"🖼️ {cleanQuestion}")
-                : cleanQuestion;
             (sentOk, sendErr) = await _zaloClient.SendGroupReplyAsync(
                 config.BotToken,
                 incoming.ChatId,
                 incoming.SenderName,
-                quotePreview,
+                quotedPreview: null,
                 aiResult.Reply,
                 ct);
         }

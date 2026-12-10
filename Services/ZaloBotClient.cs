@@ -225,14 +225,16 @@ public class ZaloBotClient
             {
                 var headerHtml = $"<b>@{EscapeZaloHtml(displayName)}</b>";
                 var headerPlain = $"@{displayName}";
+                var sep = "\n";
                 if (!string.IsNullOrWhiteSpace(cleanQuote))
                 {
                     headerHtml += $"\n<i>💬 \"{EscapeZaloHtml(cleanQuote)}\"</i>";
                     headerPlain += $"\n💬 \"{cleanQuote}\"";
+                    sep = "\n\n";
                 }
 
-                var htmlPart = $"{headerHtml}\n\n{EscapeZaloHtml(parts[0])}";
-                var plainPart = $"{headerPlain}\n\n{parts[0]}";
+                var htmlPart = $"{headerHtml}{sep}{EscapeZaloHtml(parts[0])}";
+                var plainPart = $"{headerPlain}{sep}{parts[0]}";
 
                 if (htmlPart.Length <= 1980)
                 {
