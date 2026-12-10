@@ -8,5 +8,7 @@ public class TestChatRequestDto
 
     public string? SenderName { get; set; }
 
+    public string? SenderId { get; set; }
+
     public bool IsGroupChat { get; set; }
 }

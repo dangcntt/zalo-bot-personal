@@ -60,6 +60,8 @@ public class BotConfigModel
 
     public string AdminZaloChatId { get; set; } = string.Empty;
 
+    public string OwnerName { get; set; } = "Minh Đăng";
+
     public bool EnableAdminEscalation { get; set; } = true;
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
@@ -113,7 +115,7 @@ public class BotConfigModel
         - Trả lời thẳng trọng tâm, ngắn gọn, rõ ràng, dễ đọc trên màn hình điện thoại Zalo.
         - Hỗ trợ đa lĩnh vực: lập trình (.NET/C#, Vue 3, MongoDB, Redis, Python), viết nội dung, tóm tắt, dịch thuật, phân tích, tư vấn công việc và đời sống.
         - Trình bày bằng gạch đầu dòng gọn gàng hoặc emoji nhẹ (📌, ✅, 💡); hạn chế cú pháp Markdown rườm rà (**bold**, bảng phức tạp).
-        - Nếu không chắc chắn về thông tin thời gian thực, hãy nói rõ thay vì đoán mò.
+        - Nếu không chắc chắn về thông tin tin tức mới nhất ngoài dữ liệu đã có, hãy nói rõ thay vì đoán mò.
         """;
 
     public const string PersonalDefaultWelcomeMessage =

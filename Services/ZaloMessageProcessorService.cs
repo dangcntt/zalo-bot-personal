@@ -36,13 +36,25 @@ public partial class ZaloMessageProcessorService
         if (incoming.SenderIsBot)
             return;
 
-        if (!string.IsNullOrWhiteSpace(incoming.EventName) &&
-            !incoming.EventName.Equals("message.text.received", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
+        var evt = (incoming.EventName ?? string.Empty).Trim();
+        var isTextEvent = string.IsNullOrWhiteSpace(evt) ||
+                          evt.Equals("message.text.received", StringComparison.OrdinalIgnoreCase);
+        var isImageEvent = evt.Equals("message.image.received", StringComparison.OrdinalIgnoreCase);
+        var isFileOrUnsupportedEvent = evt.Equals("message.file.received", StringComparison.OrdinalIgnoreCase) ||
+                                       evt.Equals("message.file", StringComparison.OrdinalIgnoreCase) ||
+                                       evt.Equals("message.unsupported.received", StringComparison.OrdinalIgnoreCase) ||
+                                       evt.Equals("message.unsupported", StringComparison.OrdinalIgnoreCase);
 
-        if (string.IsNullOrWhiteSpace(incoming.ChatId) || string.IsNullOrWhiteSpace(incoming.Text))
+        if (!isTextEvent && !isImageEvent && !isFileOrUnsupportedEvent)
+            return;
+
+        if (string.IsNullOrWhiteSpace(incoming.ChatId))
+            return;
+
+        if (isTextEvent && string.IsNullOrWhiteSpace(incoming.Text))
+            return;
+
+        if (isImageEvent && string.IsNullOrWhiteSpace(incoming.PhotoUrl))
             return;
 
         // Deduplicate message_id (memory + MongoDB)
@@ -65,9 +77,15 @@ public partial class ZaloMessageProcessorService
             return;
 
         var isGroup = incoming.ChatType.Equals("GROUP", StringComparison.OrdinalIgnoreCase);
-        var cleanQuestion = CleanIncomingText(incoming.Text, _zaloClient.CachedBotName, isGroup);
+        var rawQuestion = isImageEvent
+            ? (string.IsNullOrWhiteSpace(incoming.Caption) ? incoming.Text : incoming.Caption)
+            : incoming.Text;
+        var cleanQuestion = CleanIncomingText(rawQuestion, _zaloClient.CachedBotName, isGroup);
 
-        var isMyIdCommand = !isGroup && cleanQuestion.Equals("/myid", StringComparison.OrdinalIgnoreCase);
+        var isMyIdCommand = !isImageEvent &&
+                            !isFileOrUnsupportedEvent &&
+                            !isGroup &&
+                            cleanQuestion.Equals("/myid", StringComparison.OrdinalIgnoreCase);
         if (!isMyIdCommand && !IsChatAllowed(config, incoming.ChatId, incoming.SenderId))
         {
             _logger.LogInformation(
@@ -189,10 +207,73 @@ public partial class ZaloMessageProcessorService
             }
         }
 
+        if (isFileOrUnsupportedEvent)
+        {
+            const string unsupportedReply =
+                "📎 Hiện Zalo Bot mới hỗ trợ đọc tin nhắn chữ và hình ảnh trực tiếp, chưa đọc được tệp đính kèm (PDF/Word/Excel/âm thanh...). Bạn chụp ảnh nội dung cần xem gửi lên hoặc dán văn bản để mình hỗ trợ ngay nhé!";
+
+            var (unsupOk, unsupErr) = config.IsPersonalMode && isGroup
+                ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, incoming.FileName, unsupportedReply, ct)
+                : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, unsupportedReply, ct);
+
+            await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+            {
+                MessageId = incoming.MessageId,
+                ChatId = incoming.ChatId,
+                ChatType = incoming.ChatType,
+                SenderId = incoming.SenderId,
+                SenderName = incoming.SenderName,
+                Question = string.IsNullOrWhiteSpace(incoming.FileName) ? "[Tệp/Nội dung chưa hỗ trợ]" : $"[Tệp chưa hỗ trợ] {incoming.FileName}",
+                Reply = unsupOk ? unsupportedReply : $"[LỖI GỬI ZALO: {unsupErr}]\n{unsupportedReply}",
+                MatchedSources = [],
+                SentImages = [],
+                UsedAi = false,
+                AiProvider = "UnsupportedAttachment",
+                CreatedAt = DateTime.UtcNow
+            }, cancellationToken: ct);
+            return;
+        }
+
+        byte[]? downloadedImage = null;
+        string? downloadedMime = null;
+        if (isImageEvent)
+        {
+            var dl = await _zaloClient.DownloadMediaAsync(incoming.PhotoUrl, ct: ct);
+            if (!dl.Ok || dl.Bytes is null)
+            {
+                _logger.LogWarning("Tải ảnh từ Zalo thất bại (ChatId={ChatId}): {Error}", incoming.ChatId, dl.Error);
+                const string dlErrReply = "⚠️ Mình chưa tải được hình ảnh vừa gửi (có thể ảnh quá lớn >10MB hoặc link hết hạn). Bạn gửi lại giúp mình nhé!";
+                var (errSentOk, errSentMsg) = config.IsPersonalMode && isGroup
+                    ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, cleanQuestion, dlErrReply, ct)
+                    : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, dlErrReply, ct);
+
+                await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+                {
+                    MessageId = incoming.MessageId,
+                    ChatId = incoming.ChatId,
+                    ChatType = incoming.ChatType,
+                    SenderId = incoming.SenderId,
+                    SenderName = incoming.SenderName,
+                    Question = string.IsNullOrWhiteSpace(cleanQuestion) ? "[Hình ảnh]" : $"[Hình ảnh] {cleanQuestion}",
+                    Reply = errSentOk ? dlErrReply : $"[LỖI GỬI ZALO: {errSentMsg}]\n{dlErrReply}",
+                    MatchedSources = [],
+                    SentImages = [],
+                    UsedAi = false,
+                    AiProvider = "ImageDownloadError",
+                    CreatedAt = DateTime.UtcNow
+                }, cancellationToken: ct);
+                return;
+            }
+
+            downloadedImage = dl.Bytes;
+            downloadedMime = dl.MimeType;
+        }
+
         _logger.LogInformation(
-            "Nhận tin nhắn Zalo [{ChatType}] từ {Sender}: {Question}",
+            "Nhận tin nhắn Zalo [{ChatType}] từ {Sender} ({Event}): {Question}",
             incoming.ChatType,
             incoming.SenderName,
+            isImageEvent ? "IMAGE" : "TEXT",
             cleanQuestion);
 
         var aiResult = await _aiReply.GenerateReplyAsync(
@@ -200,13 +281,35 @@ public partial class ZaloMessageProcessorService
             incoming.ChatId,
             incoming.SenderName,
             isGroup,
-            ct);
+            ct,
+            isWebTest: false,
+            senderId: incoming.SenderId,
+            imageBytes: downloadedImage,
+            imageMimeType: downloadedMime);
 
-        var (sentOk, sendErr) = await _zaloClient.SendMessageAsync(
-            config.BotToken,
-            incoming.ChatId,
-            aiResult.Reply,
-            ct);
+        bool sentOk;
+        string? sendErr;
+        if (config.IsPersonalMode && isGroup)
+        {
+            var quotePreview = isImageEvent
+                ? (string.IsNullOrWhiteSpace(cleanQuestion) ? "🖼️ [Hình ảnh]" : $"🖼️ {cleanQuestion}")
+                : cleanQuestion;
+            (sentOk, sendErr) = await _zaloClient.SendGroupReplyAsync(
+                config.BotToken,
+                incoming.ChatId,
+                incoming.SenderName,
+                quotePreview,
+                aiResult.Reply,
+                ct);
+        }
+        else
+        {
+            (sentOk, sendErr) = await _zaloClient.SendMessageAsync(
+                config.BotToken,
+                incoming.ChatId,
+                aiResult.Reply,
+                ct);
+        }
 
         if (!sentOk)
         {
@@ -335,6 +438,10 @@ public partial class ZaloMessageProcessorService
             }
         }
 
+        var loggedQuestion = isImageEvent
+            ? (string.IsNullOrWhiteSpace(cleanQuestion) ? "[Hình ảnh]" : $"[Hình ảnh] {cleanQuestion}")
+            : cleanQuestion;
+
         var log = new ChatLogModel
         {
             MessageId = incoming.MessageId,
@@ -342,7 +449,7 @@ public partial class ZaloMessageProcessorService
             ChatType = incoming.ChatType,
             SenderId = incoming.SenderId,
             SenderName = incoming.SenderName,
-            Question = config.IsPersonalMode ? cleanQuestion : AiReplyService.MaskSensitivePii(cleanQuestion),
+            Question = config.IsPersonalMode ? loggedQuestion : AiReplyService.MaskSensitivePii(loggedQuestion),
             Reply = sentOk ? aiResult.Reply : $"[LỖI GỬI ZALO: {sendErr}]\n{aiResult.Reply}",
             MatchedSources = aiResult.MatchedSources,
             SentImages = sentImages,
@@ -366,13 +473,7 @@ public partial class ZaloMessageProcessorService
                    (!string.IsNullOrWhiteSpace(senderId) && allowed.Contains(senderId.Trim()));
         }
 
-        if (config.IsPersonalMode && !string.IsNullOrWhiteSpace(config.AdminZaloChatId))
-        {
-            var owner = config.AdminZaloChatId.Trim();
-            return string.Equals(chatId?.Trim(), owner, StringComparison.Ordinal) ||
-                   string.Equals(senderId?.Trim(), owner, StringComparison.Ordinal);
-        }
-
+        // When AllowedChatIds is empty, keep open for testing even if AdminZaloChatId is configured for owner recognition
         return true;
     }
 

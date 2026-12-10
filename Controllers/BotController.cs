@@ -73,6 +73,7 @@ public class BotController : ControllerBase
             hasWebhookSecret = !string.IsNullOrWhiteSpace(config.WebhookSecretToken),
             enableSendPhotos = config.EnableSendPhotos,
             adminZaloChatId = config.AdminZaloChatId,
+            ownerName = config.OwnerName,
             enableAdminEscalation = config.EnableAdminEscalation,
             guideImageCount,
             docsFolder = _kb.GetDocsFolderPath(),
@@ -149,6 +150,7 @@ public class BotController : ControllerBase
             publicBaseUrl = config.PublicBaseUrl,
             enableSendPhotos = config.EnableSendPhotos,
             adminZaloChatId = config.AdminZaloChatId,
+            ownerName = config.OwnerName,
             enableAdminEscalation = config.EnableAdminEscalation,
             guideImageCount = CountGuideImages(),
             hasWebhookSecret = !string.IsNullOrWhiteSpace(config.WebhookSecretToken),
@@ -237,6 +239,9 @@ public class BotController : ControllerBase
 
         if (dto.AdminZaloChatId is not null)
             config.AdminZaloChatId = dto.AdminZaloChatId.Trim();
+
+        if (dto.OwnerName is not null)
+            config.OwnerName = string.IsNullOrWhiteSpace(dto.OwnerName) ? "Minh Đăng" : dto.OwnerName.Trim();
 
         if (dto.EnableAdminEscalation.HasValue)
             config.EnableAdminEscalation = dto.EnableAdminEscalation.Value;
@@ -347,14 +352,14 @@ public class BotController : ControllerBase
         var sender = string.IsNullOrWhiteSpace(dto.SenderName) ? "Cán bộ Test" : dto.SenderName.Trim();
         var cleaned = ZaloMessageProcessorService.CleanIncomingText(dto.Question, _zaloClient.CachedBotName, dto.IsGroupChat);
 
-        var result = await _aiReply.GenerateReplyAsync(cleaned, chatId, sender, dto.IsGroupChat, ct, isWebTest: true);
+        var result = await _aiReply.GenerateReplyAsync(cleaned, chatId, sender, dto.IsGroupChat, ct, isWebTest: true, senderId: dto.SenderId);
 
         await _db.ChatLogs.InsertOneAsync(new ChatLogModel
         {
             MessageId = $"TEST_{Guid.NewGuid():N}",
             ChatId = chatId,
             ChatType = dto.IsGroupChat ? "GROUP_TEST" : "WEB_TEST",
-            SenderId = "ADMIN",
+            SenderId = string.IsNullOrWhiteSpace(dto.SenderId) ? "ADMIN" : dto.SenderId.Trim(),
             SenderName = sender,
             Question = cleaned,
             Reply = result.Reply,

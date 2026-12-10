@@ -802,9 +802,9 @@
           </div>
 
           <div class="field">
-            <label for="cfgAdminChatId">Zalo Chat ID cán bộ kỹ thuật nhận chuyển tiếp <span id="lblAdminStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+            <label for="cfgAdminChatId">Zalo ID Chủ sở hữu / Cán bộ kỹ thuật (<code>AdminZaloChatId</code>) <span id="lblAdminStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
             <div style="display:flex; gap:8px;">
-              <input type="text" id="cfgAdminChatId" placeholder="Nhắn /myid vào chat riêng Bot HSCBCC để lấy mã" />
+              <input type="text" id="cfgAdminChatId" placeholder="Nhắn /myid vào chat riêng Bot để lấy mã" />
               <button type="button" class="btn btn-sm" id="btnTestAdminNotify" style="white-space:nowrap;">🔔 Gửi tin test</button>
             </div>
             <div style="display:flex; gap:8px; margin-top:6px; align-items:center;">
@@ -813,7 +813,13 @@
               </select>
               <button type="button" class="btn btn-sm" id="btnRefreshPrivateChats" title="Tải lại danh sách chat riêng">🔄</button>
             </div>
-            <div class="hint">Mở chat riêng 1-1 với <strong>Bot HSCBCC</strong> nhắn <code>/myid</code> (hoặc 1 tin bất kỳ) rồi bấm 🔄 chọn tên anh và Lưu cấu hình.</div>
+            <div class="hint">Ở chế độ <strong>Personal</strong>, mã này giúp Bot nhận biết chủ sở hữu khi có người hỏi (vẫn mở cho mọi người chat nếu <code>AllowedChatIds</code> đang để trống).</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgOwnerName">Tên chủ sở hữu Bot (<code>OwnerName</code>)</label>
+            <input type="text" id="cfgOwnerName" placeholder="Minh Đăng" />
+            <div class="hint">Tên mà Bot dùng để xác nhận khi có người hỏi về chủ sở hữu (chỉ dùng cho Zalo ID khớp với <code>AdminZaloChatId</code>).</div>
           </div>
 
           <div class="field">
@@ -1308,6 +1314,7 @@
         $('cfgSendPhotos').checked = c.enableSendPhotos !== false;
         $('cfgAutoQuotaSaver').checked = c.autoQuotaSaver !== false;
         $('cfgAdminChatId').value = c.adminZaloChatId || '';
+        $('cfgOwnerName').value = c.ownerName || 'Minh Đăng';
         $('cfgAdminEscalation').checked = c.enableAdminEscalation !== false;
         $('lblAdminStatus').className = c.adminZaloChatId ? 'badge badge-ok' : 'badge badge-warn';
         $('lblAdminStatus').textContent = c.adminZaloChatId ? 'Đã liên kết' : 'Chưa gắn';
@@ -1398,6 +1405,7 @@
         enableSendPhotos: $('cfgSendPhotos').checked,
         autoQuotaSaver: $('cfgAutoQuotaSaver').checked,
         adminZaloChatId: $('cfgAdminChatId').value.trim(),
+        ownerName: $('cfgOwnerName').value.trim(),
         enableAdminEscalation: $('cfgAdminEscalation').checked,
         systemPrompt: $('cfgSystemPrompt').value,
         welcomeMessage: $('cfgWelcome').value,

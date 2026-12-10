@@ -26,6 +26,8 @@ public class BotConfigUpdateDto
 
     public string? AdminZaloChatId { get; set; }
 
+    public string? OwnerName { get; set; }
+
     public bool? EnableAdminEscalation { get; set; }
 
     public string? BotMode { get; set; }

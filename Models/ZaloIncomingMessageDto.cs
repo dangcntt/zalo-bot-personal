@@ -21,4 +21,12 @@ public class ZaloIncomingMessageDto
     public string ChatType { get; set; } = "PRIVATE";
 
     public string ChatTitle { get; set; } = string.Empty;
+
+    public string PhotoUrl { get; set; } = string.Empty;
+
+    public string Caption { get; set; } = string.Empty;
+
+    public string FileUrl { get; set; } = string.Empty;
+
+    public string FileName { get; set; } = string.Empty;
 }

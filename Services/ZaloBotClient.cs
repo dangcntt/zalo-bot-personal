@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using ZaloBotHSCB.Models;
@@ -191,6 +192,152 @@ public class ZaloBotClient
         return (true, null);
     }
 
+    public async Task<(bool Ok, string? Error)> SendGroupReplyAsync(
+        string botToken,
+        string chatId,
+        string senderName,
+        string? quotedPreview,
+        string text,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId) || string.IsNullOrWhiteSpace(text))
+            return (false, "Thiếu botToken, chatId hoặc nội dung tin nhắn.");
+
+        var displayName = string.IsNullOrWhiteSpace(senderName) ? "Bạn" : senderName.Trim();
+        var cleanQuote = string.IsNullOrWhiteSpace(quotedPreview)
+            ? string.Empty
+            : quotedPreview.Replace("\r", " ").Replace("\n", " ").Trim();
+        if (cleanQuote.Length > 90)
+            cleanQuote = cleanQuote[..87].TrimEnd() + "...";
+
+        var parts = SplitMessage(text, 1650);
+        if (parts.Count == 0)
+            return (false, "Thiếu nội dung tin nhắn.");
+
+        var client = _httpClientFactory.CreateClient("ZaloClient");
+        var url = $"{BaseApiUrl}/bot{botToken.Trim()}/sendMessage";
+
+        for (var i = 0; i < parts.Count; i++)
+        {
+            bool partOk;
+            string? partErr;
+
+            if (i == 0)
+            {
+                var headerHtml = $"<b>@{WebUtility.HtmlEncode(displayName)}</b>";
+                var headerPlain = $"@{displayName}";
+                if (!string.IsNullOrWhiteSpace(cleanQuote))
+                {
+                    headerHtml += $"\n<i>💬 \"{WebUtility.HtmlEncode(cleanQuote)}\"</i>";
+                    headerPlain += $"\n💬 \"{cleanQuote}\"";
+                }
+
+                var htmlPart = $"{headerHtml}\n\n{WebUtility.HtmlEncode(parts[0])}";
+                var plainPart = $"{headerPlain}\n\n{parts[0]}";
+
+                if (htmlPart.Length <= 1980)
+                {
+                    (partOk, partErr) = await SendSingleMessageAsync(client, url, chatId, htmlPart, "html", ct);
+                    if (!partOk)
+                    {
+                        (partOk, partErr) = await SendSingleMessageAsync(client, url, chatId, plainPart, null, ct);
+                    }
+                }
+                else
+                {
+                    (partOk, partErr) = await SendSingleMessageAsync(client, url, chatId, plainPart, null, ct);
+                }
+            }
+            else
+            {
+                (partOk, partErr) = await SendSingleMessageAsync(client, url, chatId, parts[i], null, ct);
+            }
+
+            if (!partOk)
+                return (false, partErr);
+
+            try { await _db.RecordOutboundSendAsync(messageParts: 1, photos: 0, ct); }
+            catch (Exception ex) { _logger.LogDebug(ex, "Không ghi nhận được quota gửi tin nhắn."); }
+        }
+
+        return (true, null);
+    }
+
+    public async Task<(bool Ok, byte[]? Bytes, string MimeType, string? Error)> DownloadMediaAsync(
+        string mediaUrl,
+        long maxBytes = 10 * 1024 * 1024,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(mediaUrl) ||
+            !Uri.TryCreate(mediaUrl.Trim(), UriKind.Absolute, out var uri) ||
+            (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+        {
+            return (false, null, "image/jpeg", "URL hình ảnh không hợp lệ.");
+        }
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("ZaloClient");
+            using var resp = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, null, "image/jpeg", $"HTTP {(int)resp.StatusCode} khi tải ảnh.");
+            }
+
+            if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value > maxBytes)
+            {
+                return (false, null, "image/jpeg", "Hình ảnh vượt quá giới hạn 10MB.");
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var ms = new MemoryStream();
+            var buffer = new byte[81920];
+            long totalRead = 0;
+            int read;
+            while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+            {
+                totalRead += read;
+                if (totalRead > maxBytes)
+                    return (false, null, "image/jpeg", "Hình ảnh vượt quá giới hạn 10MB.");
+                ms.Write(buffer, 0, read);
+            }
+
+            var bytes = ms.ToArray();
+            if (bytes.Length == 0)
+                return (false, null, "image/jpeg", "Hình ảnh tải về rỗng.");
+
+            var headerMime = resp.Content.Headers.ContentType?.MediaType;
+            var mime = !string.IsNullOrWhiteSpace(headerMime) && headerMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                ? headerMime.ToLowerInvariant()
+                : DetectImageMimeType(bytes);
+
+            return (true, bytes, mime, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, null, "image/jpeg", ex.Message);
+        }
+    }
+
+    private static string DetectImageMimeType(byte[] bytes)
+    {
+        if (bytes.Length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+            return "image/png";
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return "image/jpeg";
+        if (bytes.Length >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+            bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
+            return "image/webp";
+        if (bytes.Length >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38)
+            return "image/gif";
+        return "image/jpeg";
+    }
+
     private static async Task<(bool Ok, string? Error)> SendSingleMessageAsync(
         HttpClient client,
         string url,
@@ -317,6 +464,13 @@ public class ZaloBotClient
         if (element.ValueKind != JsonValueKind.Object)
             return null;
 
+        if (!element.TryGetProperty("event_name", out _) &&
+            element.TryGetProperty("result", out var resultEl) &&
+            resultEl.ValueKind == JsonValueKind.Object)
+        {
+            element = resultEl;
+        }
+
         var eventName = GetStringProp(element, "event_name") ?? string.Empty;
         if (!element.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object)
             return null;
@@ -324,9 +478,41 @@ public class ZaloBotClient
         var dto = new ZaloIncomingMessageDto
         {
             EventName = eventName,
-            MessageId = GetStringProp(msg, "message_id") ?? string.Empty,
-            Text = GetStringProp(msg, "text") ?? string.Empty
+            MessageId = GetStringProp(msg, "message_id") ?? GetStringProp(msg, "msg_id") ?? string.Empty,
+            Text = GetStringProp(msg, "text") ?? string.Empty,
+            PhotoUrl = GetStringProp(msg, "photo_url") ?? string.Empty,
+            Caption = GetStringProp(msg, "caption") ?? string.Empty,
+            FileUrl = GetStringProp(msg, "file_url") ?? string.Empty,
+            FileName = GetStringProp(msg, "file_name") ?? string.Empty
         };
+
+        if (msg.TryGetProperty("attachments", out var attEl) && attEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var att in attEl.EnumerateArray())
+            {
+                if (att.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var attType = GetStringProp(att, "type") ?? string.Empty;
+                if (!att.TryGetProperty("payload", out var payloadEl) || payloadEl.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var payloadUrl = GetStringProp(payloadEl, "url") ?? string.Empty;
+                if (attType.Equals("image", StringComparison.OrdinalIgnoreCase) &&
+                    string.IsNullOrWhiteSpace(dto.PhotoUrl) &&
+                    !string.IsNullOrWhiteSpace(payloadUrl))
+                {
+                    dto.PhotoUrl = payloadUrl;
+                }
+                else if (attType.Equals("file", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(dto.FileUrl) && !string.IsNullOrWhiteSpace(payloadUrl))
+                        dto.FileUrl = payloadUrl;
+                    if (string.IsNullOrWhiteSpace(dto.FileName))
+                        dto.FileName = GetStringProp(payloadEl, "name") ?? GetStringProp(payloadEl, "file_name") ?? string.Empty;
+                }
+            }
+        }
 
         if (msg.TryGetProperty("date", out var dateEl) && dateEl.TryGetInt64(out var ts))
             dto.TimestampMs = ts;
