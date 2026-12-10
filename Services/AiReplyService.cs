@@ -1559,6 +1559,81 @@ public partial class AiReplyService
         }
     }
 
+    public void ClearAllHistories()
+    {
+        ChatHistories.Clear();
+        ResponseCache.Clear();
+    }
+
+    public async Task<OpenRouterUsageDto> GetOpenRouterKeyUsageAsync(string apiKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return new OpenRouterUsageDto { Available = false };
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+            var client = _httpClientFactory.CreateClient("OpenRouterClient");
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/key");
+            req.Headers.Add("Authorization", $"Bearer {apiKey.Trim()}");
+
+            using var resp = await client.SendAsync(req, timeoutCts.Token);
+            var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new OpenRouterUsageDto
+                {
+                    Available = false,
+                    Error = $"HTTP {(int)resp.StatusCode}"
+                };
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
+                return new OpenRouterUsageDto { Available = false, Error = "Phản hồi không hợp lệ" };
+
+            var used = 0;
+            var limit = 0;
+            var remaining = 0;
+            if (dataEl.TryGetProperty("free_model_daily_requests", out var dailyEl) && dailyEl.ValueKind == JsonValueKind.Object)
+            {
+                if (dailyEl.TryGetProperty("used", out var uEl) && uEl.TryGetInt32(out var uVal))
+                    used = uVal;
+                if (dailyEl.TryGetProperty("limit", out var lEl) && lEl.TryGetInt32(out var lVal))
+                    limit = lVal;
+                if (dailyEl.TryGetProperty("remaining", out var rEl) && rEl.TryGetInt32(out var rVal))
+                    remaining = rVal;
+            }
+
+            var limitUsd = dataEl.TryGetProperty("limit", out var usdEl) && usdEl.ValueKind == JsonValueKind.Number
+                ? usdEl.GetDouble()
+                : 0;
+            var expiresAt = dataEl.TryGetProperty("expires_at", out var expEl) && expEl.ValueKind == JsonValueKind.String
+                ? expEl.GetString()
+                : null;
+
+            return new OpenRouterUsageDto
+            {
+                Available = true,
+                DailyUsed = used,
+                DailyLimit = limit,
+                DailyRemaining = remaining,
+                LimitUsd = limitUsd,
+                ExpiresAt = expiresAt
+            };
+        }
+        catch (Exception ex)
+        {
+            return new OpenRouterUsageDto
+            {
+                Available = false,
+                Error = ex.Message
+            };
+        }
+    }
+
     private static int GetModelSortPriority(string modelId)
     {
         if (modelId.Equals("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase)) return 0;

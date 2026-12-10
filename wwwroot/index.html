@@ -628,6 +628,7 @@
       <button class="tab-btn" data-tab="tickets" id="tabBtnTickets">🎫 Phiếu hỗ trợ &amp; Nhóm <span id="badgePendingTickets" class="badge badge-warn" style="display:none; margin-left:4px; padding:1px 7px; font-size:11px;">0</span></button>
       <button class="tab-btn" data-tab="config">⚙️ Cấu hình Bot & Gemini Key</button>
       <button class="tab-btn" data-tab="logs">📋 Nhật ký Zalo</button>
+      <button class="tab-btn" data-tab="db">💾 Dữ liệu DB</button>
     </div>
 
     <!-- TAB 1: Knowledge Base -->
@@ -932,10 +933,13 @@
     <div class="tab-panel" id="tab-logs">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Nhật ký tin nhắn gần nhất</h2>
-          <div style="display:flex; gap:8px;">
+          <div>
+            <h2 class="card-title">Nhật ký tin nhắn gần nhất</h2>
+            <div class="hint" id="logsDbSummary" style="margin-top:4px;">💾 Đang kiểm tra dung lượng MongoDB...</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-sm" id="btnRefreshLogs">🔄 Làm mới</button>
-            <button class="btn btn-sm btn-danger" id="btnClearLogs">🗑️ Xóa nhật ký</button>
+            <button class="btn btn-sm btn-danger" id="btnClearLogs">🗑️ Xóa sạch Nhật ký (DB)</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -951,6 +955,81 @@
             </thead>
             <tbody id="logsTableBody">
               <tr><td colspan="5" style="color:var(--text-muted)">Đang tải...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: MongoDB Atlas Storage & Data Check -->
+    <div class="tab-panel" id="tab-db">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">💾 Kiểm tra Dữ liệu &amp; Dung lượng MongoDB Atlas (Free M0 — 512 MB)</h2>
+            <div class="hint" style="margin-top:4px;">Database: <code id="dbName">—</code> · Kiểm tra lúc: <span id="dbCheckedAt">—</span></div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span id="dbStatusBadge" class="badge badge-ok">An toàn</span>
+            <button class="btn btn-sm btn-primary" id="btnRefreshDb">🔄 Kiểm tra ngay</button>
+          </div>
+        </div>
+
+        <div class="quota-head">
+          <span>Mức sử dụng dung lượng tổng (Lưu trữ + Index)</span>
+          <strong id="dbUsageText">0 KB / 512 MB (0%)</strong>
+        </div>
+        <div class="quota-track" style="margin-bottom:16px;">
+          <div class="quota-fill" id="dbQuotaFill"></div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Dữ liệu gốc (Data Size)</div>
+            <div class="stat-value" id="dbDataSize">—</div>
+            <div class="stat-sub">Kích thước JSON/BSON chưa nén</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Dung lượng đĩa (Storage)</div>
+            <div class="stat-value" id="dbStorageSize">—</div>
+            <div class="stat-sub">Đã nén trên ổ đĩa Atlas M0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Chỉ mục tìm kiếm (Index)</div>
+            <div class="stat-value" id="dbIndexSize">—</div>
+            <div class="stat-sub">Index giúp truy vấn nhanh</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Tổng số bản ghi</div>
+            <div class="stat-value" id="dbTotalDocs">—</div>
+            <div class="stat-sub">Tất cả documents trong DB</div>
+          </div>
+        </div>
+
+        <div class="callout" id="orQuotaBox" style="display:none; margin-bottom:0;">
+          🌐 <strong>Hạn mức OpenRouter Free hôm nay:</strong>
+          <span id="orQuotaText">—</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Chi tiết từng bảng dữ liệu (Collections)</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Collection</th>
+                <th>Mô tả</th>
+                <th style="width:120px">Số bản ghi</th>
+                <th style="width:130px">Dữ liệu (Data)</th>
+                <th style="width:140px">Đĩa + Index</th>
+                <th style="width:150px">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="dbCollectionsBody">
+              <tr><td colspan="6" style="color:var(--text-muted)">Đang tải dữ liệu...</td></tr>
             </tbody>
           </table>
         </div>
@@ -993,6 +1072,15 @@
       } catch { return iso; }
     }
 
+    function fmtBytes(bytes) {
+      const b = Number(bytes || 0);
+      if (b <= 0) return '0 B';
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+      if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+      return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
     // Theme toggle
     const savedTheme = localStorage.getItem('zb_theme') || 'light';
     document.documentElement.setAttribute('data-theme', savedTheme);
@@ -1012,7 +1100,8 @@
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
       const panel = $('tab-' + tabName);
       if (panel) panel.classList.add('active');
-      if (tabName === 'logs') loadLogs();
+      if (tabName === 'logs') { loadLogs(); loadDbStats(); }
+      if (tabName === 'db') loadDbStats();
       if (tabName === 'config') loadConfig();
       if (tabName === 'tickets') { loadTickets(); loadGroups(); }
     }
@@ -1501,13 +1590,83 @@
       }
     }
 
-    $('btnRefreshLogs').addEventListener('click', loadLogs);
-    $('btnClearLogs').addEventListener('click', async () => {
-      if (!confirm('Xóa toàn bộ nhật ký tin nhắn?')) return;
-      await fetch('/api/bot/logs/clear', { method: 'POST' });
-      showToast('Đã xóa nhật ký.');
-      await Promise.all([loadLogs(), loadStatus()]);
-    });
+    async function loadDbStats() {
+      const tbody = $('dbCollectionsBody');
+      try {
+        const res = await fetch('/api/bot/db-stats');
+        const data = await res.json();
+        const db = data.db || {};
+        const cols = db.collections || [];
+        const pct = Number(db.percentUsed || 0);
+        const level = db.statusLevel || 'ok';
+
+        $('dbName').textContent = db.databaseName || '—';
+        $('dbCheckedAt').textContent = fmtDate(db.checkedAtUtc);
+        $('dbUsageText').textContent = `${fmtBytes(db.totalUsedBytes)} / 512 MB (${pct}%)`;
+        $('dbDataSize').textContent = fmtBytes(db.dataSizeBytes);
+        $('dbStorageSize').textContent = fmtBytes(db.storageSizeBytes);
+        $('dbIndexSize').textContent = fmtBytes(db.indexSizeBytes);
+        $('dbTotalDocs').textContent = Number(db.totalDocuments || 0).toLocaleString('vi-VN');
+
+        const fill = $('dbQuotaFill');
+        fill.style.width = `${Math.min(Math.max(pct, pct > 0 ? 1 : 0), 100)}%`;
+        fill.classList.remove('warning', 'danger');
+        if (level === 'danger') fill.classList.add('danger');
+        else if (level === 'warning') fill.classList.add('warning');
+
+        const badge = $('dbStatusBadge');
+        badge.className = 'badge ' + (level === 'danger' ? 'badge-err' : (level === 'warning' ? 'badge-warn' : 'badge-ok'));
+        badge.textContent = level === 'danger' ? '🔴 Sắp đầy (>85%)' : (level === 'warning' ? '🟠 Cần chú ý (>65%)' : '🟢 Còn trống nhiều');
+
+        const chatLogCol = cols.find(c => c.name === 'ZALO_CHAT_LOGS');
+        const logCount = chatLogCol ? Number(chatLogCol.documentCount || 0) : 0;
+        const summaryEl = $('logsDbSummary');
+        if (summaryEl) {
+          summaryEl.innerHTML = `💾 MongoDB Atlas: <strong>${fmtBytes(db.totalUsedBytes)} / 512 MB</strong> (${pct}%) · Nhật ký hiện có <strong>${logCount.toLocaleString('vi-VN')}</strong> bản ghi (<code>${fmtBytes(chatLogCol ? chatLogCol.totalUsedBytes : 0)}</code>)`;
+        }
+
+        const orBox = $('orQuotaBox');
+        const or = data.openRouter || {};
+        if (or.available && or.dailyLimit > 0) {
+          orBox.style.display = '';
+          $('orQuotaText').textContent = `Đã dùng ${or.dailyUsed} / ${or.dailyLimit} lượt (còn ${or.dailyRemaining} lượt) · Giới hạn chi phí: $${Number(or.limitUsd || 0).toFixed(2)} · Hạn key: ${or.expiresAt ? fmtDate(or.expiresAt) : '—'}`;
+        } else {
+          orBox.style.display = 'none';
+        }
+
+        if (!cols.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="color:var(--text-muted)">Chưa có collection nào.</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = cols.map(c => `
+          <tr>
+            <td><code>${escapeHtml(c.name)}</code></td>
+            <td>${escapeHtml(c.label || '')}</td>
+            <td><strong>${Number(c.documentCount || 0).toLocaleString('vi-VN')}</strong></td>
+            <td>${fmtBytes(c.dataSizeBytes)}</td>
+            <td>${fmtBytes(c.totalUsedBytes)}</td>
+            <td>${c.name === 'ZALO_CHAT_LOGS'
+              ? `<button class="btn btn-sm btn-danger" onclick="clearAllLogs()">🗑️ Xóa sạch (DB)</button>`
+              : '<span style="color:var(--text-muted); font-size:12px;">Dữ liệu hệ thống</span>'}</td>
+          </tr>
+        `).join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Lỗi kiểm tra dữ liệu MongoDB.</td></tr>';
+      }
+    }
+
+    window.clearAllLogs = async () => {
+      if (!confirm('Xóa sạch toàn bộ nhật ký tin nhắn trực tiếp trong MongoDB và giải phóng dung lượng? Thao tác này không thể hoàn tác!')) return;
+      const res = await fetch('/api/bot/logs/clear', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      showToast(data.message || `Đã xóa ${data.deleted || 0} bản ghi nhật ký khỏi DB.`);
+      await Promise.all([loadLogs(), loadStatus(), loadDbStats()]);
+    };
+
+    $('btnRefreshDb').addEventListener('click', loadDbStats);
+    $('btnRefreshLogs').addEventListener('click', () => { loadLogs(); loadDbStats(); });
+    $('btnClearLogs').addEventListener('click', () => clearAllLogs());
 
     async function loadPrivateChats() {
       try {
@@ -1640,6 +1799,7 @@
     loadPrivateChats();
     loadTickets();
     loadGroups();
+    loadDbStats();
     setInterval(loadStatus, 15000);
   </script>
 </body>

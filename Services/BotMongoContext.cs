@@ -1,3 +1,4 @@
+using MongoDB.Bson;
 using MongoDB.Driver;
 using ZaloBotHSCB.Models;
 
@@ -47,13 +48,7 @@ public class BotMongoContext
                 new CreateIndexModel<KbChunkModel>(
                     Builders<KbChunkModel>.IndexKeys.Ascending(x => x.DocumentId)));
 
-            ChatLogs.Indexes.CreateOne(
-                new CreateIndexModel<ChatLogModel>(
-                    Builders<ChatLogModel>.IndexKeys.Descending(x => x.CreatedAt)));
-
-            ChatLogs.Indexes.CreateOne(
-                new CreateIndexModel<ChatLogModel>(
-                    Builders<ChatLogModel>.IndexKeys.Ascending(x => x.MessageId)));
+            EnsureChatLogsIndexes();
 
             SupportTickets.Indexes.CreateOne(
                 new CreateIndexModel<SupportTicketModel>(
@@ -417,5 +412,180 @@ public class BotMongoContext
             nextNum++;
         }
         return $"T{nextNum}";
+    }
+
+    private void EnsureChatLogsIndexes()
+    {
+        ChatLogs.Indexes.CreateOne(
+            new CreateIndexModel<ChatLogModel>(
+                Builders<ChatLogModel>.IndexKeys.Descending(x => x.CreatedAt)));
+
+        ChatLogs.Indexes.CreateOne(
+            new CreateIndexModel<ChatLogModel>(
+                Builders<ChatLogModel>.IndexKeys.Ascending(x => x.MessageId)));
+    }
+
+    public async Task<DbStatsDto> GetDatabaseStatsAsync(CancellationToken ct = default)
+    {
+        var dbStatsDoc = await _database.RunCommandAsync<BsonDocument>(
+            new BsonDocument("dbStats", 1),
+            cancellationToken: ct);
+
+        var dataSize = ReadBsonLong(dbStatsDoc, "dataSize");
+        var storageSize = ReadBsonLong(dbStatsDoc, "storageSize");
+        var indexSize = ReadBsonLong(dbStatsDoc, "indexSize");
+        var totalDocs = ReadBsonLong(dbStatsDoc, "objects");
+
+        var existingNames = await (await _database.ListCollectionNamesAsync(cancellationToken: ct)).ToListAsync(ct);
+        var existingSet = new HashSet<string>(existingNames, StringComparer.Ordinal);
+
+        string[] knownCollections =
+        [
+            "ZALO_CHAT_LOGS",
+            "BOT_CONFIG",
+            "KB_DOCUMENTS",
+            "KB_CHUNKS",
+            "ZALO_GROUP_ALIASES",
+            "ZALO_SUPPORT_TICKETS",
+            "ZALO_MONTHLY_QUOTA"
+        ];
+
+        var allNames = existingNames
+            .Union(knownCollections, StringComparer.Ordinal)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var collections = new List<DbCollectionStatDto>();
+        foreach (var colName in allNames)
+        {
+            long count = 0;
+            long colData = 0;
+            long colStorage = 0;
+            long colIndex = 0;
+
+            if (existingSet.Contains(colName))
+            {
+                try
+                {
+                    var colStatsDoc = await _database.RunCommandAsync<BsonDocument>(
+                        new BsonDocument("collStats", colName),
+                        cancellationToken: ct);
+
+                    count = ReadBsonLong(colStatsDoc, "count");
+                    colData = ReadBsonLong(colStatsDoc, "size");
+                    colStorage = ReadBsonLong(colStatsDoc, "storageSize");
+                    colIndex = ReadBsonLong(colStatsDoc, "totalIndexSize");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Không lấy được collStats cho {Collection}, chuyển sang đếm bản ghi.", colName);
+                    try
+                    {
+                        count = await _database.GetCollection<BsonDocument>(colName)
+                            .CountDocumentsAsync(_ => true, cancellationToken: ct);
+                    }
+                    catch
+                    {
+                        count = 0;
+                    }
+                }
+            }
+
+            collections.Add(new DbCollectionStatDto
+            {
+                Name = colName,
+                Label = GetCollectionLabel(colName),
+                DocumentCount = count,
+                DataSizeBytes = colData,
+                StorageSizeBytes = colStorage,
+                IndexSizeBytes = colIndex
+            });
+        }
+
+        collections = collections
+            .OrderByDescending(c => c.TotalUsedBytes)
+            .ThenByDescending(c => c.DocumentCount)
+            .ThenBy(c => c.Name, StringComparer.Ordinal)
+            .ToList();
+
+        var colSumStorage = collections.Sum(c => c.StorageSizeBytes);
+        var colSumIndex = collections.Sum(c => c.IndexSizeBytes);
+        var colSumData = collections.Sum(c => c.DataSizeBytes);
+        var colSumDocs = collections.Sum(c => c.DocumentCount);
+
+        if (storageSize == 0 && colSumStorage > 0)
+            storageSize = colSumStorage;
+        if (indexSize == 0 && colSumIndex > 0)
+            indexSize = colSumIndex;
+        if (dataSize == 0 && colSumData > 0)
+            dataSize = colSumData;
+        if (totalDocs == 0 && colSumDocs > 0)
+            totalDocs = colSumDocs;
+
+        var totalUsed = storageSize + indexSize;
+        if (totalUsed == 0 && dataSize > 0)
+            totalUsed = dataSize;
+
+        var percentUsed = Math.Round(totalUsed * 100.0 / DbStatsDto.FreeM0LimitBytes, 2);
+        var statusLevel = percentUsed >= 85 ? "danger" : (percentUsed >= 65 ? "warning" : "ok");
+
+        return new DbStatsDto
+        {
+            DatabaseName = _database.DatabaseNamespace.DatabaseName,
+            DataSizeBytes = dataSize,
+            StorageSizeBytes = storageSize,
+            IndexSizeBytes = indexSize,
+            TotalUsedBytes = totalUsed,
+            QuotaLimitBytes = DbStatsDto.FreeM0LimitBytes,
+            PercentUsed = percentUsed,
+            StatusLevel = statusLevel,
+            TotalDocuments = totalDocs,
+            Collections = collections,
+            CheckedAtUtc = DateTime.UtcNow
+        };
+    }
+
+    public async Task<long> ClearChatLogsAndReclaimAsync(CancellationToken ct = default)
+    {
+        var count = await ChatLogs.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        try
+        {
+            await _database.DropCollectionAsync("ZALO_CHAT_LOGS", ct);
+            EnsureChatLogsIndexes();
+            return count;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Drop collection ZALO_CHAT_LOGS không khả dụng, fallback sang DeleteManyAsync.");
+            var del = await ChatLogs.DeleteManyAsync(_ => true, ct);
+            return del.DeletedCount > 0 ? del.DeletedCount : count;
+        }
+    }
+
+    private static string GetCollectionLabel(string name) => name switch
+    {
+        "ZALO_CHAT_LOGS" => "Nhật ký tin nhắn Zalo",
+        "BOT_CONFIG" => "Cấu hình Bot & API Key",
+        "KB_DOCUMENTS" => "Tài liệu HDSD / Ghi chú",
+        "KB_CHUNKS" => "Đoạn kiến thức đã tách",
+        "ZALO_GROUP_ALIASES" => "Danh sách nhóm Zalo",
+        "ZALO_SUPPORT_TICKETS" => "Phiếu hỗ trợ kỹ thuật",
+        "ZALO_MONTHLY_QUOTA" => "Thống kê hạn mức tháng",
+        _ => "Collection khác"
+    };
+
+    private static long ReadBsonLong(BsonDocument doc, string key)
+    {
+        if (!doc.TryGetValue(key, out var val) || val.IsBsonNull)
+            return 0;
+
+        return val.BsonType switch
+        {
+            BsonType.Int32 => val.AsInt32,
+            BsonType.Int64 => val.AsInt64,
+            BsonType.Double => (long)Math.Round(val.AsDouble),
+            BsonType.Decimal128 => (long)Decimal128.ToDecimal(val.AsDecimal128),
+            _ => 0
+        };
     }
 }

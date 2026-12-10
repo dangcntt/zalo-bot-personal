@@ -425,11 +425,29 @@ public class BotController : ControllerBase
         return Ok(logs);
     }
 
+    [HttpGet("/api/bot/db-stats")]
+    public async Task<IActionResult> GetDbStats(CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var dbStats = await _db.GetDatabaseStatsAsync(ct);
+        var openRouterUsage = await _aiReply.GetOpenRouterKeyUsageAsync(config.OpenRouterApiKey, ct);
+        return Ok(new
+        {
+            db = dbStats,
+            openRouter = openRouterUsage
+        });
+    }
+
     [HttpPost("/api/bot/logs/clear")]
     public async Task<IActionResult> ClearLogs(CancellationToken ct)
     {
-        var result = await _db.ChatLogs.DeleteManyAsync(_ => true, ct);
-        return Ok(new { deleted = result.DeletedCount });
+        var deleted = await _db.ClearChatLogsAndReclaimAsync(ct);
+        _aiReply.ClearAllHistories();
+        return Ok(new
+        {
+            deleted,
+            message = $"Đã xóa sạch {deleted} bản ghi nhật ký khỏi MongoDB và giải phóng dung lượng!"
+        });
     }
 
     [HttpGet("/api/bot/private-chats")]
