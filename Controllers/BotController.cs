@@ -450,6 +450,155 @@ public class BotController : ControllerBase
         });
     }
 
+    [HttpGet("/api/bot/reminders")]
+    public async Task<IActionResult> GetReminders([FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        var list = await _db.Reminders
+            .Find(_ => true)
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(safeLimit)
+            .ToListAsync(ct);
+
+        return Ok(list);
+    }
+
+    [HttpPost("/api/bot/reminders")]
+    public async Task<IActionResult> CreateReminder([FromBody] CreateReminderRequestDto dto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Content))
+            return BadRequest(new { message = "Vui lòng nhập nội dung nhắc việc." });
+
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var chatId = !string.IsNullOrWhiteSpace(dto.ChatId)
+            ? dto.ChatId.Trim()
+            : config.AdminZaloChatId?.Trim() ?? string.Empty;
+
+        if (string.IsNullOrWhiteSpace(chatId))
+            return BadRequest(new { message = "Chưa có Zalo Chat ID nhận nhắc việc (hãy nhập Chat ID hoặc gắn Zalo ID chủ sở hữu)." });
+
+        var rawTime = (dto.RemindAtIso ?? string.Empty).Trim();
+        DateTime remindAtUtc;
+        if (rawTime.EndsWith('Z') || rawTime.Contains('+') || (rawTime.Length > 10 && rawTime[10..].Contains('-')))
+        {
+            if (!DateTimeOffset.TryParse(rawTime, out var dtoTime))
+                return BadRequest(new { message = "Định dạng thời gian không hợp lệ." });
+            remindAtUtc = dtoTime.UtcDateTime;
+        }
+        else if (DateTime.TryParse(rawTime, out var localVn))
+        {
+            // Browser <input type="datetime-local"> has no offset -> interpret as Vietnam time (UTC+7)
+            remindAtUtc = DateTime.SpecifyKind(localVn.AddHours(-7), DateTimeKind.Utc);
+        }
+        else
+        {
+            return BadRequest(new { message = "Vui lòng chọn ngày giờ nhắc việc hợp lệ." });
+        }
+
+        if (remindAtUtc <= DateTime.UtcNow.AddSeconds(-10))
+            return BadRequest(new { message = "Thời gian nhắc việc phải ở trong tương lai." });
+
+        var code = await _db.GenerateNextReminderCodeAsync(ct);
+        var reminder = new ReminderModel
+        {
+            ReminderCode = code,
+            ChatId = chatId,
+            ChatType = string.IsNullOrWhiteSpace(dto.ChatType) ? "PRIVATE" : dto.ChatType.Trim().ToUpperInvariant(),
+            SenderId = string.IsNullOrWhiteSpace(dto.SenderId) ? (config.AdminZaloChatId ?? "ADMIN") : dto.SenderId.Trim(),
+            SenderName = string.IsNullOrWhiteSpace(dto.SenderName) ? (config.OwnerName ?? "Minh Đăng") : dto.SenderName.Trim(),
+            Content = dto.Content.Trim(),
+            RemindAtUtc = remindAtUtc,
+            Status = "Pending",
+            CreatedAt = DateTime.UtcNow
+        };
+        await _db.Reminders.InsertOneAsync(reminder, cancellationToken: ct);
+
+        return Ok(new
+        {
+            message = $"Đã tạo lịch nhắc việc #{code} thành công.",
+            reminder
+        });
+    }
+
+    [HttpDelete("/api/bot/reminders/{code}")]
+    public async Task<IActionResult> DeleteReminder(string code, CancellationToken ct)
+    {
+        var cleanCode = (code ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(cleanCode))
+            return BadRequest(new { message = "Thiếu mã nhắc việc." });
+
+        var res = await _db.Reminders.DeleteOneAsync(x => x.ReminderCode == cleanCode, ct);
+        if (res.DeletedCount == 0)
+            return NotFound(new { message = $"Không tìm thấy lịch nhắc việc #{cleanCode}." });
+
+        return Ok(new { message = $"Đã xóa lịch nhắc việc #{cleanCode}." });
+    }
+
+    [HttpGet("/api/bot/notes")]
+    public async Task<IActionResult> GetNotes([FromQuery] string? q = null, [FromQuery] int limit = 60, CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var matched = await _db.SearchNotesAsync(null, null, q, safeLimit, ct);
+            return Ok(matched);
+        }
+
+        var list = await _db.Notes
+            .Find(_ => true)
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(safeLimit)
+            .ToListAsync(ct);
+        return Ok(list);
+    }
+
+    [HttpPost("/api/bot/notes")]
+    public async Task<IActionResult> CreateNote([FromBody] CreateNoteRequestDto dto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Content))
+            return BadRequest(new { message = "Vui lòng nhập nội dung ghi chú." });
+
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var content = dto.Content.Trim();
+        var title = !string.IsNullOrWhiteSpace(dto.Title)
+            ? dto.Title.Trim()
+            : (content.Length > 60 ? content[..57].TrimEnd() + "..." : content);
+
+        var code = await _db.GenerateNextNoteCodeAsync(ct);
+        var note = new PersonalNoteModel
+        {
+            NoteCode = code,
+            ChatId = string.IsNullOrWhiteSpace(dto.ChatId) ? (config.AdminZaloChatId ?? "ADMIN") : dto.ChatId.Trim(),
+            SenderId = string.IsNullOrWhiteSpace(dto.SenderId) ? (config.AdminZaloChatId ?? "ADMIN") : dto.SenderId.Trim(),
+            SenderName = string.IsNullOrWhiteSpace(dto.SenderName) ? (config.OwnerName ?? "Minh Đăng") : dto.SenderName.Trim(),
+            Title = title,
+            Content = content,
+            NormalizedSearch = DocumentParserService.NormalizeForSearch($"{title} {content}"),
+            CreatedAt = DateTime.UtcNow
+        };
+        await _db.Notes.InsertOneAsync(note, cancellationToken: ct);
+
+        return Ok(new
+        {
+            message = $"Đã lưu ghi chú #{code} thành công.",
+            note
+        });
+    }
+
+    [HttpDelete("/api/bot/notes/{code}")]
+    public async Task<IActionResult> DeleteNote(string code, CancellationToken ct)
+    {
+        var cleanCode = (code ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(cleanCode))
+            return BadRequest(new { message = "Thiếu mã ghi chú." });
+
+        var res = await _db.Notes.DeleteOneAsync(x => x.NoteCode == cleanCode, ct);
+        if (res.DeletedCount == 0)
+            return NotFound(new { message = $"Không tìm thấy ghi chú #{cleanCode}." });
+
+        return Ok(new { message = $"Đã xóa ghi chú #{cleanCode}." });
+    }
+
     [HttpGet("/api/bot/private-chats")]
     public async Task<IActionResult> GetPrivateChats(CancellationToken ct)
     {

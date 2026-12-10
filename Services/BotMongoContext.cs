@@ -17,6 +17,8 @@ public class BotMongoContext
     public IMongoCollection<GroupAliasModel> GroupAliases { get; }
     public IMongoCollection<SupportTicketModel> SupportTickets { get; }
     public IMongoCollection<MonthlyQuotaModel> MonthlyQuotas { get; }
+    public IMongoCollection<ReminderModel> Reminders { get; }
+    public IMongoCollection<PersonalNoteModel> Notes { get; }
 
     public BotMongoContext(IConfiguration configuration, ILogger<BotMongoContext> logger)
     {
@@ -36,6 +38,8 @@ public class BotMongoContext
         GroupAliases = _database.GetCollection<GroupAliasModel>("ZALO_GROUP_ALIASES");
         SupportTickets = _database.GetCollection<SupportTicketModel>("ZALO_SUPPORT_TICKETS");
         MonthlyQuotas = _database.GetCollection<MonthlyQuotaModel>("ZALO_MONTHLY_QUOTA");
+        Reminders = _database.GetCollection<ReminderModel>("ZALO_REMINDERS");
+        Notes = _database.GetCollection<PersonalNoteModel>("ZALO_NOTES");
 
         EnsureIndexes();
     }
@@ -57,6 +61,24 @@ public class BotMongoContext
             SupportTickets.Indexes.CreateOne(
                 new CreateIndexModel<SupportTicketModel>(
                     Builders<SupportTicketModel>.IndexKeys.Descending(x => x.CreatedAt)));
+
+            Reminders.Indexes.CreateOne(
+                new CreateIndexModel<ReminderModel>(
+                    Builders<ReminderModel>.IndexKeys
+                        .Ascending(x => x.Status)
+                        .Ascending(x => x.RemindAtUtc)));
+
+            Reminders.Indexes.CreateOne(
+                new CreateIndexModel<ReminderModel>(
+                    Builders<ReminderModel>.IndexKeys.Ascending(x => x.ReminderCode)));
+
+            Notes.Indexes.CreateOne(
+                new CreateIndexModel<PersonalNoteModel>(
+                    Builders<PersonalNoteModel>.IndexKeys.Descending(x => x.CreatedAt)));
+
+            Notes.Indexes.CreateOne(
+                new CreateIndexModel<PersonalNoteModel>(
+                    Builders<PersonalNoteModel>.IndexKeys.Ascending(x => x.NoteCode)));
         }
         catch (Exception ex)
         {
@@ -442,6 +464,8 @@ public class BotMongoContext
         string[] knownCollections =
         [
             "ZALO_CHAT_LOGS",
+            "ZALO_REMINDERS",
+            "ZALO_NOTES",
             "BOT_CONFIG",
             "KB_DOCUMENTS",
             "KB_CHUNKS",
@@ -562,9 +586,137 @@ public class BotMongoContext
         }
     }
 
+    public async Task<string> GenerateNextReminderCodeAsync(CancellationToken ct = default)
+    {
+        var count = await Reminders.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var nextNum = count + 101;
+        while (await Reminders.Find(x => x.ReminderCode == $"R{nextNum}").AnyAsync(ct))
+        {
+            nextNum++;
+        }
+        return $"R{nextNum}";
+    }
+
+    public async Task<List<ReminderModel>> ClaimDueRemindersAsync(CancellationToken ct = default)
+    {
+        var claimed = new List<ReminderModel>();
+        var now = DateTime.UtcNow;
+
+        for (var i = 0; i < 20; i++)
+        {
+            var filter = Builders<ReminderModel>.Filter.Eq(x => x.Status, "Pending") &
+                         Builders<ReminderModel>.Filter.Lte(x => x.RemindAtUtc, now);
+            var update = Builders<ReminderModel>.Update
+                .Set(x => x.Status, "Sent")
+                .Set(x => x.SentAt, now);
+
+            var doc = await Reminders.FindOneAndUpdateAsync<ReminderModel>(
+                filter,
+                update,
+                new FindOneAndUpdateOptions<ReminderModel>
+                {
+                    Sort = Builders<ReminderModel>.Sort.Ascending(x => x.RemindAtUtc),
+                    ReturnDocument = ReturnDocument.After
+                },
+                ct);
+
+            if (doc is null)
+                break;
+
+            claimed.Add(doc);
+        }
+
+        return claimed;
+    }
+
+    public async Task<string> GenerateNextNoteCodeAsync(CancellationToken ct = default)
+    {
+        var count = await Notes.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var nextNum = count + 101;
+        while (await Notes.Find(x => x.NoteCode == $"N{nextNum}").AnyAsync(ct))
+        {
+            nextNum++;
+        }
+        return $"N{nextNum}";
+    }
+
+    public async Task<List<PersonalNoteModel>> SearchNotesAsync(
+        string? senderId,
+        string? chatId,
+        string? query,
+        int limit = 10,
+        CancellationToken ct = default)
+    {
+        FilterDefinition<PersonalNoteModel> scopeFilter = Builders<PersonalNoteModel>.Filter.Empty;
+        var cleanSender = senderId?.Trim();
+        var cleanChat = chatId?.Trim();
+        if (!string.IsNullOrEmpty(cleanSender) && !string.IsNullOrEmpty(cleanChat))
+        {
+            scopeFilter = Builders<PersonalNoteModel>.Filter.Eq(x => x.SenderId, cleanSender) |
+                          Builders<PersonalNoteModel>.Filter.Eq(x => x.ChatId, cleanChat);
+        }
+        else if (!string.IsNullOrEmpty(cleanSender))
+        {
+            scopeFilter = Builders<PersonalNoteModel>.Filter.Eq(x => x.SenderId, cleanSender);
+        }
+        else if (!string.IsNullOrEmpty(cleanChat))
+        {
+            scopeFilter = Builders<PersonalNoteModel>.Filter.Eq(x => x.ChatId, cleanChat);
+        }
+
+        var candidates = await Notes
+            .Find(scopeFilter)
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(150)
+            .ToListAsync(ct);
+
+        var normQuery = DocumentParserService.NormalizeForSearch(query ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(normQuery))
+            return candidates.Take(limit).ToList();
+
+        var tokens = normQuery
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 2)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (tokens.Count == 0)
+            return candidates.Take(limit).ToList();
+
+        var scored = new List<(PersonalNoteModel Note, int Score)>();
+        foreach (var note in candidates)
+        {
+            var hay = string.IsNullOrWhiteSpace(note.NormalizedSearch)
+                ? DocumentParserService.NormalizeForSearch($"{note.Title} {note.Content}")
+                : note.NormalizedSearch;
+
+            var score = 0;
+            if (hay.Contains(normQuery, StringComparison.Ordinal))
+                score += 5;
+
+            foreach (var tok in tokens)
+            {
+                if (hay.Contains(tok, StringComparison.Ordinal))
+                    score += 2;
+            }
+
+            if (score > 0)
+                scored.Add((note, score));
+        }
+
+        return scored
+            .OrderByDescending(x => x.Score)
+            .ThenByDescending(x => x.Note.CreatedAt)
+            .Take(limit)
+            .Select(x => x.Note)
+            .ToList();
+    }
+
     private static string GetCollectionLabel(string name) => name switch
     {
         "ZALO_CHAT_LOGS" => "Nhật ký tin nhắn Zalo",
+        "ZALO_REMINDERS" => "Lịch nhắc việc (/nhac)",
+        "ZALO_NOTES" => "Ghi chú cá nhân (/luu)",
         "BOT_CONFIG" => "Cấu hình Bot & API Key",
         "KB_DOCUMENTS" => "Tài liệu HDSD / Ghi chú",
         "KB_CHUNKS" => "Đoạn kiến thức đã tách",

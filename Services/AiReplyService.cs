@@ -10,6 +10,7 @@ public partial class AiReplyService
 {
     private readonly BotMongoContext _db;
     private readonly KnowledgeBaseService _kb;
+    private readonly WebPageReaderService _webReader;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<AiReplyService> _logger;
 
@@ -19,7 +20,7 @@ public partial class AiReplyService
 
     private static readonly HashSet<string> GreetingPhrases = new(StringComparer.OrdinalIgnoreCase)
     {
-        "start", "help", "huong dan", "xin chao", "chao", "chao bot", "hello", "hi", "alo", "bot oi", "menu"
+        "start", "huong dan", "xin chao", "chao", "chao bot", "hello", "hi", "alo", "bot oi"
     };
 
     private static readonly string[] DomainKeywords =
@@ -44,11 +45,13 @@ public partial class AiReplyService
     public AiReplyService(
         BotMongoContext db,
         KnowledgeBaseService kb,
+        WebPageReaderService webReader,
         IHttpClientFactory httpClientFactory,
         ILogger<AiReplyService> logger)
     {
         _db = db;
         _kb = kb;
+        _webReader = webReader;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
@@ -455,7 +458,8 @@ public partial class AiReplyService
         BotConfigModel config,
         string modelName,
         object payload,
-        CancellationToken ct)
+        CancellationToken ct,
+        List<(string Title, string Url)>? groundingSourcesOut = null)
     {
         try
         {
@@ -481,6 +485,37 @@ public partial class AiReplyService
                 candidates.GetArrayLength() > 0)
             {
                 var first = candidates[0];
+                if (groundingSourcesOut is not null &&
+                    first.TryGetProperty("groundingMetadata", out var gmEl) &&
+                    gmEl.ValueKind == JsonValueKind.Object &&
+                    gmEl.TryGetProperty("groundingChunks", out var chunksEl) &&
+                    chunksEl.ValueKind == JsonValueKind.Array)
+                {
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var chunk in chunksEl.EnumerateArray())
+                    {
+                        if (groundingSourcesOut.Count >= 3 || chunk.ValueKind != JsonValueKind.Object)
+                            continue;
+                        if (!chunk.TryGetProperty("web", out var webEl) || webEl.ValueKind != JsonValueKind.Object)
+                            continue;
+
+                        var uri = webEl.TryGetProperty("uri", out var uEl) && uEl.ValueKind == JsonValueKind.String
+                            ? uEl.GetString()?.Trim() ?? string.Empty
+                            : string.Empty;
+                        var title = webEl.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                            ? tEl.GetString()?.Trim() ?? string.Empty
+                            : string.Empty;
+
+                        if (!string.IsNullOrWhiteSpace(uri) &&
+                            (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                             uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) &&
+                            seen.Add(uri))
+                        {
+                            groundingSourcesOut.Add((title, uri));
+                        }
+                    }
+                }
+
                 if (first.TryGetProperty("content", out var content) &&
                     content.TryGetProperty("parts", out var parts) &&
                     parts.ValueKind == JsonValueKind.Array)
@@ -824,7 +859,7 @@ public partial class AiReplyService
         var (useWebSearch, effectiveRawQuestion) = DetectWebSearchRequest(
             cleanQuestion,
             normalized,
-            config.EnableWebSearch && hasOpenRouter);
+            config.EnableWebSearch && (hasOpenRouter || hasGemini));
         var effectiveNormalized = DocumentParserService.NormalizeForSearch(effectiveRawQuestion);
 
         if (imageBytes is null &&
@@ -837,6 +872,20 @@ public partial class AiReplyService
                 Images = [],
                 UsedAi = false,
                 AiProvider = "SecurityGuard"
+            };
+        }
+
+        if (imageBytes is null &&
+            (normalized.Equals("help", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Equals("menu", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new AiReplyResultDto
+            {
+                Reply = BuildHelpMenuMessage(isGroupChat),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "SystemCommand"
             };
         }
 
@@ -870,6 +919,104 @@ public partial class AiReplyService
             };
         }
 
+        // Utility command: /tomtat <url> [extra instruction]
+        if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/tomtat", "/summary"], out var summaryMatched, out var summaryBody) && summaryMatched)
+        {
+            return await HandleSummarizeLinkCommandAsync(config, summaryBody, chatId, senderName, senderId, isGroupChat, hasGemini, hasOpenRouter, ct);
+        }
+
+        // Utility command: /soan <intent>
+        if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/soan"], out var draftMatched, out var draftBody) && draftMatched)
+        {
+            if (string.IsNullOrWhiteSpace(draftBody))
+            {
+                return new AiReplyResultDto
+                {
+                    Reply = "💡 Cú pháp soạn tin nhắn / văn bản:\n/soan <ý chính cần viết>\n\nVí dụ:\n• /soan xin nghỉ phép chiều nay gửi lãnh đạo phòng\n• /soan thông báo nhóm 14h chiều họp rà soát dữ liệu",
+                    MatchedSources = [],
+                    Images = [],
+                    UsedAi = false,
+                    AiProvider = "SystemCommand"
+                };
+            }
+
+            var draftPrompt =
+                $"""
+                Hãy soạn giúp nội dung tin nhắn hoặc thông báo ngắn gọn, lịch sự, chuẩn mực bằng tiếng Việt dựa trên yêu cầu bên dưới. Chỉ trả thẳng nội dung có thể sao chép gửi ngay (không cần mở đầu giải thích thừa):
+                {draftBody}
+                """;
+            var (dOk, dText, dProvider, dErr) = await ExecuteBestPersonalAiAsync(
+                config, draftPrompt, chatId, senderName, senderId, isGroupChat, null, null, [], [], ct);
+
+            if (dOk && !string.IsNullOrWhiteSpace(dText))
+            {
+                var formattedDraft = FormatPersonalReply(dText);
+                AppendHistory(chatId, $"/soan {draftBody}", formattedDraft, maxTurns: 6);
+                return new AiReplyResultDto
+                {
+                    Reply = Truncate(formattedDraft, 3800),
+                    MatchedSources = [],
+                    Images = [],
+                    UsedAi = true,
+                    AiProvider = dProvider
+                };
+            }
+
+            return new AiReplyResultDto
+            {
+                Reply = "⚠️ Hiện các model AI miễn phí đang bận tạm thời, chưa soạn giúp bạn được. Vui lòng thử lại sau ít giây nhé!",
+                UsedAi = false,
+                AiProvider = "Personal (AI lỗi tạm thời)",
+                ErrorDetail = dErr
+            };
+        }
+
+        // Utility command: /dich <text>
+        if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/dich", "/translate"], out var transMatched, out var transBody) && transMatched)
+        {
+            if (string.IsNullOrWhiteSpace(transBody))
+            {
+                return new AiReplyResultDto
+                {
+                    Reply = "💡 Cú pháp dịch thuật nhanh:\n/dich <đoạn văn cần dịch>\n\nVí dụ:\n• /dich Connection timed out after 30 seconds\n• /dich sang tiếng Anh: Xin vui lòng kiểm tra lại dữ liệu trước 17h.",
+                    MatchedSources = [],
+                    Images = [],
+                    UsedAi = false,
+                    AiProvider = "SystemCommand"
+                };
+            }
+
+            var transPrompt =
+                $"""
+                Hãy dịch chính xác và tự nhiên đoạn nội dung sau (mặc định dịch sang tiếng Việt nếu là tiếng nước ngoài, hoặc sang tiếng Anh nếu là tiếng Việt — trừ khi người dùng ghi rõ ngôn ngữ đích; giữ chuẩn thuật ngữ IT/hành chính; trả thẳng bản dịch gọn gàng):
+                {transBody}
+                """;
+            var (tOk, tText, tProvider, tErr) = await ExecuteBestPersonalAiAsync(
+                config, transPrompt, chatId, senderName, senderId, isGroupChat, null, null, [], [], ct);
+
+            if (tOk && !string.IsNullOrWhiteSpace(tText))
+            {
+                var formattedTrans = FormatPersonalReply(tText);
+                AppendHistory(chatId, $"/dich {transBody}", formattedTrans, maxTurns: 6);
+                return new AiReplyResultDto
+                {
+                    Reply = Truncate(formattedTrans, 3800),
+                    MatchedSources = [],
+                    Images = [],
+                    UsedAi = true,
+                    AiProvider = tProvider
+                };
+            }
+
+            return new AiReplyResultDto
+            {
+                Reply = "⚠️ Hiện các model AI miễn phí đang bận tạm thời, chưa dịch giúp bạn được. Vui lòng thử lại sau ít giây nhé!",
+                UsedAi = false,
+                AiProvider = "Personal (AI lỗi tạm thời)",
+                ErrorDetail = tErr
+            };
+        }
+
         var hasImage = imageBytes is { Length: > 0 };
         var effectiveQuestion = string.IsNullOrWhiteSpace(effectiveRawQuestion)
             ? (hasImage
@@ -883,144 +1030,115 @@ public partial class AiReplyService
             ? (await _kb.SearchAsync(effectiveRawQuestion, topK: 3, ct)).Where(h => h.Score >= 8.0).ToList()
             : [];
 
-        var preferOpenRouter = string.Equals(config.AiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase);
+        var personalNotes = !useWebSearch && !string.IsNullOrWhiteSpace(effectiveRawQuestion)
+            ? await _db.SearchNotesAsync(senderId, chatId, effectiveRawQuestion, limit: 3, ct)
+            : [];
+
         var ok = false;
         var aiText = string.Empty;
         var aiProviderLabel = string.Empty;
         string? errorDetail = null;
         List<(string Title, string Url)> webSources = [];
 
-        if (useWebSearch && hasOpenRouter)
+        if (useWebSearch)
         {
-            var orWebRes = await CallOpenRouterAsync(
-                config,
-                effectiveQuestion,
-                chatId,
-                senderName,
-                senderId,
-                isGroupChat,
-                imageBytes,
-                imageMimeType,
-                strongHits,
-                webSearch: true,
-                ct);
-
-            if (orWebRes.Ok && !string.IsNullOrWhiteSpace(orWebRes.Text))
+            // Tier 1: OpenRouter Web Search (supports both text + web and image + web)
+            if (hasOpenRouter)
             {
-                ok = true;
-                aiText = orWebRes.Text;
-                webSources = orWebRes.Sources;
-                aiProviderLabel = $"OpenRouter Web ({orWebRes.RoutedModel})";
-            }
-            else
-            {
-                errorDetail = orWebRes.ErrorDetail;
-                _logger.LogWarning("OpenRouter Web Search thất bại ({Err}), chuyển sang model dự phòng...", errorDetail);
-
-                if (hasGemini)
+                var orWebRes = await CallOpenRouterAsync(
+                    config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, webSearch: true, ct);
+                if (orWebRes.Ok && !string.IsNullOrWhiteSpace(orWebRes.Text))
                 {
-                    var gemFallback = await CallGeminiPersonalWithFallbackAsync(
-                        config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, ct);
-                    if (gemFallback.Ok && !string.IsNullOrWhiteSpace(gemFallback.Text))
-                    {
-                        ok = true;
-                        aiText = gemFallback.Text;
-                        aiProviderLabel = $"Gemini ({gemFallback.UsedModel} · Dự phòng)";
-                    }
-                    else
-                    {
-                        errorDetail = $"{errorDetail} | {gemFallback.ErrorDetail}";
-                    }
+                    ok = true;
+                    aiText = orWebRes.Text;
+                    webSources = orWebRes.Sources;
+                    aiProviderLabel = $"OpenRouter Web ({orWebRes.RoutedModel})";
                 }
                 else
                 {
-                    var orPlainRes = await CallOpenRouterAsync(
-                        config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, webSearch: false, ct);
-                    if (orPlainRes.Ok && !string.IsNullOrWhiteSpace(orPlainRes.Text))
-                    {
-                        ok = true;
-                        aiText = orPlainRes.Text;
-                        aiProviderLabel = $"OpenRouter ({orPlainRes.RoutedModel})";
-                    }
-                    else
-                    {
-                        errorDetail = $"{errorDetail} | {orPlainRes.ErrorDetail}";
-                    }
-                }
-            }
-        }
-        else if (preferOpenRouter && hasOpenRouter)
-        {
-            var orRes = await CallOpenRouterAsync(
-                config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, webSearch: false, ct);
-            if (orRes.Ok && !string.IsNullOrWhiteSpace(orRes.Text))
-            {
-                ok = true;
-                aiText = orRes.Text;
-                aiProviderLabel = $"OpenRouter ({orRes.RoutedModel})";
-            }
-            else
-            {
-                errorDetail = orRes.ErrorDetail;
-                if (hasGemini)
-                {
-                    _logger.LogWarning("OpenRouter chính thất bại ({Err}), chuyển sang Gemini dự phòng...", errorDetail);
-                    var gemFallback = await CallGeminiPersonalWithFallbackAsync(
-                        config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, ct);
-                    if (gemFallback.Ok && !string.IsNullOrWhiteSpace(gemFallback.Text))
-                    {
-                        ok = true;
-                        aiText = gemFallback.Text;
-                        aiProviderLabel = $"Gemini ({gemFallback.UsedModel} · Dự phòng)";
-                    }
-                    else
-                    {
-                        errorDetail = $"{errorDetail} | {gemFallback.ErrorDetail}";
-                    }
-                }
-            }
-        }
-        else
-        {
-            if (hasGemini)
-            {
-                var gemRes = await CallGeminiPersonalWithFallbackAsync(
-                    config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, ct);
-                if (gemRes.Ok && !string.IsNullOrWhiteSpace(gemRes.Text))
-                {
-                    ok = true;
-                    aiText = gemRes.Text;
-                    var modelLabel = gemRes.UsedFallback ? $"{gemRes.UsedModel} · Dự phòng" : gemRes.UsedModel;
-                    aiProviderLabel = $"Gemini ({modelLabel})";
-                }
-                else
-                {
-                    errorDetail = gemRes.ErrorDetail;
+                    errorDetail = orWebRes.ErrorDetail;
+                    _logger.LogDebug("OpenRouter Web Search không khả dụng ({Err}), chuyển sang Gemini Google Search...", errorDetail);
                 }
             }
 
-            if (!ok && hasOpenRouter)
+            // Tier 2: Gemini 2.5 Flash native Google Search Grounding
+            if (!ok && hasGemini)
             {
-                if (hasGemini)
-                    _logger.LogWarning("Gemini thất bại ({Err}), tự động chuyển nóng sang OpenRouter dự phòng...", errorDetail);
-
-                var orFallback = await CallOpenRouterAsync(
-                    config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, webSearch: false, ct);
-                if (orFallback.Ok && !string.IsNullOrWhiteSpace(orFallback.Text))
+                var gemSearchRes = await CallGeminiPersonalWithFallbackAsync(
+                    config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, enableGoogleSearch: true, ct);
+                if (gemSearchRes.Ok && !string.IsNullOrWhiteSpace(gemSearchRes.Text))
                 {
                     ok = true;
-                    aiText = orFallback.Text;
-                    aiProviderLabel = hasGemini
-                        ? $"OpenRouter ({orFallback.RoutedModel} · Dự phòng)"
-                        : $"OpenRouter ({orFallback.RoutedModel})";
+                    aiText = gemSearchRes.Text;
+                    webSources = gemSearchRes.GroundingSources;
+                    aiProviderLabel = $"Gemini Search ({gemSearchRes.UsedModel})";
                 }
                 else
                 {
                     errorDetail = string.IsNullOrWhiteSpace(errorDetail)
-                        ? orFallback.ErrorDetail
-                        : $"{errorDetail} | {orFallback.ErrorDetail}";
+                        ? gemSearchRes.ErrorDetail
+                        : $"{errorDetail} | {gemSearchRes.ErrorDetail}";
                 }
             }
+
+            // Tier 3: 0-VND immortal fallback via Google News RSS + DuckDuckGo + AI synthesis
+            if (!ok)
+            {
+                var rssHits = await _webReader.SearchWebLiveAsync(effectiveQuestion, maxResults: 5, ct);
+                if (rssHits.Count > 0)
+                {
+                    var newsSb = new StringBuilder();
+                    for (var i = 0; i < rssHits.Count; i++)
+                    {
+                        var item = rssHits[i];
+                        newsSb.AppendLine($"[Tin {i + 1}] {item.Title}");
+                        if (!string.IsNullOrWhiteSpace(item.Published))
+                            newsSb.AppendLine($"Thời gian đăng: {item.Published}");
+                        if (!string.IsNullOrWhiteSpace(item.Snippet))
+                            newsSb.AppendLine($"Tóm tắt: {item.Snippet}");
+                        newsSb.AppendLine($"URL: {item.Url}");
+                        newsSb.AppendLine();
+                    }
+
+                    var synthPrompt =
+                        $"""
+                        DỮ LIỆU TIN TỨC MỚI TÌM ĐƯỢC TRÊN INTERNET:
+                        {newsSb}
+                        YÊU CẦU CỦA NGƯỜI DÙNG:
+                        {effectiveQuestion}
+
+                        Hãy tổng hợp câu trả lời ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tìm được ở trên (ưu tiên thông tin mới nhất). Nếu dữ liệu tìm được chưa đủ chi tiết, hãy nêu rõ những gì tìm thấy.
+                        """;
+
+                    var (synthOk, synthText, synthProvider, synthErr) = await ExecuteBestPersonalAiAsync(
+                        config, synthPrompt, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, ct);
+                    if (synthOk && !string.IsNullOrWhiteSpace(synthText))
+                    {
+                        ok = true;
+                        aiText = synthText;
+                        webSources = rssHits.Take(3).Select(x => (x.Title, x.Url)).ToList();
+                        aiProviderLabel = $"{synthProvider} · Web-RSS";
+                    }
+                    else
+                    {
+                        errorDetail = $"{errorDetail} | {synthErr}";
+                    }
+                }
+            }
+
+            // Final fallback to regular AI if all live search tiers returned nothing
+            if (!ok)
+            {
+                (ok, aiText, aiProviderLabel, var fbErr) = await ExecuteBestPersonalAiAsync(
+                    config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, ct);
+                if (!ok)
+                    errorDetail = $"{errorDetail} | {fbErr}";
+            }
+        }
+        else
+        {
+            (ok, aiText, aiProviderLabel, errorDetail) = await ExecuteBestPersonalAiAsync(
+                config, effectiveQuestion, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, ct);
         }
 
         if (ok && !string.IsNullOrWhiteSpace(aiText))
@@ -1071,6 +1189,210 @@ public partial class AiReplyService
         };
     }
 
+    private async Task<AiReplyResultDto> HandleSummarizeLinkCommandAsync(
+        BotConfigModel config,
+        string body,
+        string chatId,
+        string? senderName,
+        string? senderId,
+        bool isGroupChat,
+        bool hasGemini,
+        bool hasOpenRouter,
+        CancellationToken ct)
+    {
+        var urlMatch = UrlRegex().Match(body ?? string.Empty);
+        if (!urlMatch.Success)
+        {
+            return new AiReplyResultDto
+            {
+                Reply = "💡 Cú pháp tóm tắt nhanh trang web / bài báo / GitHub:\n/tomtat <link https://...>\n\nVí dụ: /tomtat https://vnexpress.net/...",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "SystemCommand"
+            };
+        }
+
+        var url = urlMatch.Value.TrimEnd('.', ',', ';', ')', ']');
+        var extraNote = (body ?? string.Empty).Replace(urlMatch.Value, string.Empty, StringComparison.Ordinal).Trim();
+        var page = await _webReader.FetchCleanPageAsync(url, ct);
+
+        if (!page.Ok)
+        {
+            return new AiReplyResultDto
+            {
+                Reply = $"⚠️ Không đọc được nội dung liên kết này: {page.Error}\n💡 Nếu trang web chặn bot hoặc cần đăng nhập, bạn hãy copy đoạn chữ hoặc chụp ảnh màn hình gửi lên để mình đọc trực tiếp nhé!",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "WebReader"
+            };
+        }
+
+        var prompt =
+            $"""
+            Hãy tóm tắt nội dung trang web dưới đây thành 3–5 gạch đầu dòng súc tích, rõ ràng bằng tiếng Việt và chốt 1 câu trọng tâm quan trọng nhất.{(string.IsNullOrWhiteSpace(extraNote) ? string.Empty : $"\nYêu cầu bổ sung của người dùng: {extraNote}")}
+
+            TIÊU ĐỀ TRANG: {page.Title}
+            NỘI DUNG TRÍCH XUẤT:
+            {page.CleanText}
+            """;
+
+        var (ok, aiText, provider, err) = await ExecuteBestPersonalAiAsync(
+            config, prompt, chatId, senderName, senderId, isGroupChat, null, null, [], [], ct);
+
+        if (ok && !string.IsNullOrWhiteSpace(aiText))
+        {
+            var formatted = FormatPersonalReply(aiText);
+            var fullReply = $"{formatted}\n\n🔗 Nguồn: {page.FinalUrl}";
+            AppendHistory(chatId, $"/tomtat {url}", fullReply, maxTurns: 6);
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(fullReply, 3800),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = true,
+                AiProvider = $"{provider} · Tóm tắt Link"
+            };
+        }
+
+        return new AiReplyResultDto
+        {
+            Reply = "⚠️ Đã tải được trang web nhưng AI đang bận tạm thời, vui lòng thử lại sau ít giây nhé!",
+            UsedAi = false,
+            AiProvider = "Personal (AI lỗi tạm thời)",
+            ErrorDetail = err
+        };
+    }
+
+    private async Task<(bool Ok, string Text, string ProviderLabel, string? ErrorDetail)> ExecuteBestPersonalAiAsync(
+        BotConfigModel config,
+        string prompt,
+        string chatId,
+        string? senderName,
+        string? senderId,
+        bool isGroupChat,
+        byte[]? imageBytes,
+        string? imageMimeType,
+        List<KbSearchHitDto> strongHits,
+        List<PersonalNoteModel> personalNotes,
+        CancellationToken ct)
+    {
+        var hasGemini = !string.IsNullOrWhiteSpace(config.GeminiApiKey);
+        var hasOpenRouter = !string.IsNullOrWhiteSpace(config.OpenRouterApiKey);
+        var preferOpenRouter = string.Equals(config.AiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase);
+        string? errorDetail = null;
+
+        if (preferOpenRouter && hasOpenRouter)
+        {
+            var orRes = await CallOpenRouterAsync(
+                config, prompt, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, webSearch: false, ct);
+            if (orRes.Ok && !string.IsNullOrWhiteSpace(orRes.Text))
+            {
+                return (true, orRes.Text, $"OpenRouter ({orRes.RoutedModel})", null);
+            }
+
+            errorDetail = orRes.ErrorDetail;
+            if (hasGemini)
+            {
+                _logger.LogWarning("OpenRouter chính thất bại ({Err}), chuyển sang Gemini dự phòng...", errorDetail);
+                var gemFallback = await CallGeminiPersonalWithFallbackAsync(
+                    config, prompt, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, enableGoogleSearch: false, ct);
+                if (gemFallback.Ok && !string.IsNullOrWhiteSpace(gemFallback.Text))
+                {
+                    return (true, gemFallback.Text, $"Gemini ({gemFallback.UsedModel} · Dự phòng)", null);
+                }
+
+                errorDetail = $"{errorDetail} | {gemFallback.ErrorDetail}";
+            }
+
+            return (false, string.Empty, string.Empty, errorDetail);
+        }
+
+        if (hasGemini)
+        {
+            var gemRes = await CallGeminiPersonalWithFallbackAsync(
+                config, prompt, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, enableGoogleSearch: false, ct);
+            if (gemRes.Ok && !string.IsNullOrWhiteSpace(gemRes.Text))
+            {
+                var modelLabel = gemRes.UsedFallback ? $"{gemRes.UsedModel} · Dự phòng" : gemRes.UsedModel;
+                return (true, gemRes.Text, $"Gemini ({modelLabel})", null);
+            }
+
+            errorDetail = gemRes.ErrorDetail;
+        }
+
+        if (hasOpenRouter)
+        {
+            if (hasGemini)
+                _logger.LogWarning("Gemini thất bại ({Err}), tự động chuyển nóng sang OpenRouter dự phòng...", errorDetail);
+
+            var orFallback = await CallOpenRouterAsync(
+                config, prompt, chatId, senderName, senderId, isGroupChat, imageBytes, imageMimeType, strongHits, personalNotes, webSearch: false, ct);
+            if (orFallback.Ok && !string.IsNullOrWhiteSpace(orFallback.Text))
+            {
+                var label = hasGemini
+                    ? $"OpenRouter ({orFallback.RoutedModel} · Dự phòng)"
+                    : $"OpenRouter ({orFallback.RoutedModel})";
+                return (true, orFallback.Text, label, null);
+            }
+
+            errorDetail = string.IsNullOrWhiteSpace(errorDetail)
+                ? orFallback.ErrorDetail
+                : $"{errorDetail} | {orFallback.ErrorDetail}";
+        }
+
+        return (false, string.Empty, string.Empty, errorDetail);
+    }
+
+    private static bool TryExtractCommandBody(string input, string[] prefixes, out bool matched, out string body)
+    {
+        var trimmed = (input ?? string.Empty).Trim();
+        foreach (var prefix in prefixes)
+        {
+            if (trimmed.Equals(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                matched = true;
+                body = string.Empty;
+                return true;
+            }
+
+            if (trimmed.StartsWith(prefix + " ", StringComparison.OrdinalIgnoreCase))
+            {
+                matched = true;
+                body = trimmed[prefix.Length..].Trim();
+                return true;
+            }
+        }
+
+        matched = false;
+        body = string.Empty;
+        return false;
+    }
+
+    private static string BuildHelpMenuMessage(bool isGroup)
+    {
+        var tagHint = isGroup ? "*(Trong nhóm nhớ gắn @tên bot kèm lệnh)*\n\n" : string.Empty;
+        return
+            $"""
+            📖 DANH SÁCH LỆNH TRỢ LÝ AI CÁ NHÂN
+            {tagHint}🔍 Tìm kiếm & Đọc tài liệu:
+            • /web <câu hỏi> — Tra cứu tin tức, giá cả, thông tin mới nhất trên Internet
+            • /tomtat <link> — Tóm tắt nhanh nội dung bài báo, trang web, GitHub
+            • Gửi ảnh (hoặc ảnh + /web) — Đọc văn bản, phân tích lỗi màn hình, tra cứu từ ảnh
+
+            ⏰ Nhắc việc & Ghi chú cá nhân:
+            • /nhac <thời gian> <nội dung> — Đặt nhắc việc (VD: /nhac 15p Check server, /nhac 17:00 Nộp báo cáo, /nhac 08:30 15/12 Họp)
+            • /dsnhac — Xem các lịch nhắc việc đang chờ | /xoanhac <mã> — Hủy nhắc việc
+            • /luu <nội dung> — Lưu ghi chú nhanh | /tim <từ khóa> — Tìm lại ghi chú | /xoanote <mã> — Xóa ghi chú
+
+            ✍️ Tiện ích nhanh & Hệ thống:
+            • /soan <ý chính> — Soạn nhanh tin nhắn Zalo / email / thông báo
+            • /dich <nội dung> — Dịch nhanh Anh ↔ Việt chuẩn thuật ngữ
+            • /clear — Xóa ngữ cảnh hội thoại cũ | /myid — Xem mã Zalo Chat ID
+            """.Replace("\r\n", "\n");
+    }
+
     private static string BuildPersonalSystemPrompt(BotConfigModel config, string? senderName, string? senderId)
     {
         var baseSystemPrompt = string.IsNullOrWhiteSpace(config.SystemPrompt) ||
@@ -1116,26 +1438,40 @@ public partial class AiReplyService
         string question,
         string? senderName,
         bool isGroupChat,
-        List<KbSearchHitDto> relevantHits)
+        List<KbSearchHitDto> relevantHits,
+        List<PersonalNoteModel>? personalNotes = null)
     {
-        if (relevantHits.Count > 0)
+        var hasKb = relevantHits.Count > 0;
+        var hasNotes = personalNotes is { Count: > 0 };
+
+        if (hasKb || hasNotes)
         {
-            var noteSb = new StringBuilder();
-            for (var i = 0; i < relevantHits.Count; i++)
+            var sb = new StringBuilder();
+            if (hasNotes)
             {
-                var c = relevantHits[i].Chunk;
-                noteSb.AppendLine($"[Ghi chú {i + 1}: {c.DocumentName} — {c.SectionTitle}]");
-                noteSb.AppendLine(c.Content);
-                noteSb.AppendLine();
+                sb.AppendLine("GHI CHÚ CÁ NHÂN ĐÃ LƯU CỦA NGƯỜI DÙNG (/luu):");
+                foreach (var n in personalNotes!)
+                {
+                    sb.AppendLine($"• [#{n.NoteCode}] {n.Content}");
+                }
+                sb.AppendLine();
             }
 
-            return
-                $"""
-                GHI CHÚ CÁ NHÂN LIÊN QUAN (NẾU CẦN THAM KHẢO):
-                {noteSb}
-                CÂU HỎI:
-                {question}
-                """;
+            if (hasKb)
+            {
+                sb.AppendLine("TÀI LIỆU THAM KHẢO LIÊN QUAN:");
+                for (var i = 0; i < relevantHits.Count; i++)
+                {
+                    var c = relevantHits[i].Chunk;
+                    sb.AppendLine($"[Mục {i + 1}: {c.DocumentName} — {c.SectionTitle}]");
+                    sb.AppendLine(c.Content);
+                    sb.AppendLine();
+                }
+            }
+
+            sb.AppendLine("CÂU HỎI:");
+            sb.Append(question);
+            return sb.ToString();
         }
 
         var senderLabel = string.IsNullOrWhiteSpace(senderName) ? "Người dùng" : senderName.Trim();
@@ -1189,6 +1525,7 @@ public partial class AiReplyService
         byte[]? imageBytes,
         string? imageMimeType,
         List<KbSearchHitDto> relevantHits,
+        List<PersonalNoteModel> personalNotes,
         bool webSearch,
         CancellationToken ct)
     {
@@ -1199,7 +1536,7 @@ public partial class AiReplyService
         try
         {
             var systemPrompt = BuildPersonalSystemPrompt(config, senderName, senderId);
-            var userPrompt = BuildPersonalUserPrompt(question, senderName, isGroupChat, relevantHits);
+            var userPrompt = BuildPersonalUserPrompt(question, senderName, isGroupChat, relevantHits, personalNotes);
 
             var messages = new List<object>
             {
@@ -1367,7 +1704,7 @@ public partial class AiReplyService
         }
     }
 
-    private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, string? ErrorDetail)> CallGeminiPersonalWithFallbackAsync(
+    private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, List<(string Title, string Url)> GroundingSources, string? ErrorDetail)> CallGeminiPersonalWithFallbackAsync(
         BotConfigModel config,
         string question,
         string chatId,
@@ -1377,17 +1714,25 @@ public partial class AiReplyService
         byte[]? imageBytes,
         string? imageMimeType,
         List<KbSearchHitDto> relevantHits,
+        List<PersonalNoteModel> personalNotes,
+        bool enableGoogleSearch,
         CancellationToken ct)
     {
         var primaryModel = string.IsNullOrWhiteSpace(config.GeminiModel)
             ? "gemini-2.5-flash"
             : config.GeminiModel.Trim();
 
-        var candidateModels = new List<string> { primaryModel };
-        if (!candidateModels.Contains("gemini-2.5-flash", StringComparer.OrdinalIgnoreCase))
-            candidateModels.Add("gemini-2.5-flash");
-        if (!candidateModels.Contains("gemini-2.5-flash-lite", StringComparer.OrdinalIgnoreCase))
-            candidateModels.Add("gemini-2.5-flash-lite");
+        var candidateModels = enableGoogleSearch
+            ? new List<string> { "gemini-2.5-flash" }
+            : new List<string> { primaryModel };
+
+        if (!enableGoogleSearch)
+        {
+            if (!candidateModels.Contains("gemini-2.5-flash", StringComparer.OrdinalIgnoreCase))
+                candidateModels.Add("gemini-2.5-flash");
+            if (!candidateModels.Contains("gemini-2.5-flash-lite", StringComparer.OrdinalIgnoreCase))
+                candidateModels.Add("gemini-2.5-flash-lite");
+        }
 
         var systemPrompt = BuildPersonalSystemPrompt(config, senderName, senderId);
 
@@ -1398,7 +1743,7 @@ public partial class AiReplyService
             contents.Add(new { role = "model", parts = new[] { new { text = turn.Model } } });
         }
 
-        var userPrompt = BuildPersonalUserPrompt(question, senderName, isGroupChat, relevantHits);
+        var userPrompt = BuildPersonalUserPrompt(question, senderName, isGroupChat, relevantHits, personalNotes);
 
         var userParts = new List<object> { new { text = userPrompt } };
         if (imageBytes is { Length: > 0 })
@@ -1415,25 +1760,35 @@ public partial class AiReplyService
 
         contents.Add(new { role = "user", parts = userParts });
 
-        var payload = new
+        var payloadDict = new Dictionary<string, object>
         {
-            system_instruction = new { parts = new[] { new { text = systemPrompt } } },
-            contents,
-            generationConfig = new
+            ["system_instruction"] = new { parts = new[] { new { text = systemPrompt } } },
+            ["contents"] = contents,
+            ["generationConfig"] = new
             {
-                temperature = 0.6,
+                temperature = enableGoogleSearch ? 0.3 : 0.6,
                 maxOutputTokens = 2500
             }
         };
+        if (enableGoogleSearch)
+        {
+            payloadDict["tools"] = new[] { new { google_search = new { } } };
+        }
 
         var errors = new List<string>();
         for (var i = 0; i < candidateModels.Count; i++)
         {
             var model = candidateModels[i];
-            var res = await CallGeminiSingleModelAsync(config, model, payload, ct);
+            var groundingSources = new List<(string Title, string Url)>();
+            var res = await CallGeminiSingleModelAsync(
+                config,
+                model,
+                payloadDict,
+                ct,
+                enableGoogleSearch ? groundingSources : null);
             if (res.Ok && !string.IsNullOrWhiteSpace(res.Text))
             {
-                return (true, res.Text, model, i > 0, null);
+                return (true, res.Text, model, i > 0, groundingSources, null);
             }
 
             errors.Add($"{model}: {res.Error ?? "empty"}");
@@ -1456,7 +1811,7 @@ public partial class AiReplyService
             }
         }
 
-        return (false, string.Empty, primaryModel, false, string.Join(" | ", errors));
+        return (false, string.Empty, candidateModels[0], false, [], string.Join(" | ", errors));
     }
 
     public async Task<(bool Ok, List<GeminiModelInfoDto> Models, string? Error)> ListAvailableGeminiModelsAsync(
@@ -1778,6 +2133,9 @@ public partial class AiReplyService
 
     [GeneratedRegex(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase)]
     private static partial Regex ThinkBlockRegex();
+
+    [GeneratedRegex(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase)]
+    private static partial Regex UrlRegex();
 
     [GeneratedRegex(@"\b(mật\s*khẩu|mat\s*khau|password|pass|mk)\s*[:=]?\s*(\S+)", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordPhraseRegex();

@@ -212,6 +212,34 @@ public partial class ZaloMessageProcessorService
             }
         }
 
+        if (config.IsPersonalMode && !isImageEvent && !isFileOrUnsupportedEvent)
+        {
+            var handledReply = await TryHandlePersonalUtilityCommandAsync(config, incoming, cleanQuestion, isGroup, ct);
+            if (handledReply is not null)
+            {
+                var (utilOk, utilErr) = isGroup
+                    ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, quotedPreview: null, handledReply, ct)
+                    : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, handledReply, ct);
+
+                await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+                {
+                    MessageId = incoming.MessageId,
+                    ChatId = incoming.ChatId,
+                    ChatType = incoming.ChatType,
+                    SenderId = incoming.SenderId,
+                    SenderName = incoming.SenderName,
+                    Question = cleanQuestion,
+                    Reply = utilOk ? handledReply : $"[LỖI GỬI ZALO: {utilErr}]\n{handledReply}",
+                    MatchedSources = [],
+                    SentImages = [],
+                    UsedAi = false,
+                    AiProvider = "PersonalUtility",
+                    CreatedAt = DateTime.UtcNow
+                }, cancellationToken: ct);
+                return;
+            }
+        }
+
         if (isFileOrUnsupportedEvent)
         {
             const string unsupportedReply =
@@ -706,6 +734,367 @@ public partial class ZaloMessageProcessorService
         return text;
     }
 
+    private async Task<string?> TryHandlePersonalUtilityCommandAsync(
+        BotConfigModel config,
+        ZaloIncomingMessageDto incoming,
+        string cleanQuestion,
+        bool isGroup,
+        CancellationToken ct)
+    {
+        var trimmed = (cleanQuestion ?? string.Empty).Trim();
+        if (!trimmed.StartsWith('/'))
+            return null;
+
+        // 1. /nhac — Đặt nhắc việc
+        if (TryMatchSlashCommand(trimmed, ["/nhac", "/remind"], out var nhacBody))
+        {
+            if (string.IsNullOrWhiteSpace(nhacBody))
+            {
+                return
+                    """
+                    ⏰ Cú pháp đặt nhắc việc trên Zalo:
+                    • /nhac 15p Kiểm tra lại server
+                    • /nhac 1h30p Gửi báo cáo tổng hợp
+                    • /nhac 17:00 Nộp báo cáo tuần
+                    • /nhac 08:30 mai Họp giao ban
+                    • /nhac 08:00 15/12 Họp Chi bộ
+
+                    💡 Xem lịch đang chờ: /dsnhac | Hủy lịch: /xoanhac <mã>
+                    """.Replace("\r\n", "\n");
+            }
+
+            if (!TryParseReminderInput(nhacBody, out var remindAtUtc, out var content, out var parseErr))
+            {
+                return $"⚠️ {parseErr}\n\n💡 Ví dụ đúng:\n• /nhac 20p Check lại API\n• /nhac 17:00 Nộp báo cáo\n• /nhac 08:00 15/12 Họp đơn vị";
+            }
+
+            var code = await _db.GenerateNextReminderCodeAsync(ct);
+            var vnTime = remindAtUtc.AddHours(7);
+            var reminder = new ReminderModel
+            {
+                ReminderCode = code,
+                ChatId = incoming.ChatId,
+                ChatType = incoming.ChatType,
+                SenderId = incoming.SenderId,
+                SenderName = incoming.SenderName,
+                Content = content,
+                RemindAtUtc = remindAtUtc,
+                Status = "Pending",
+                CreatedAt = DateTime.UtcNow
+            };
+            await _db.Reminders.InsertOneAsync(reminder, cancellationToken: ct);
+
+            return
+                $"""
+                ✅ Đã đặt lịch nhắc việc #{code}
+                📌 Nội dung: {content}
+                🕒 Thời gian: {vnTime:HH:mm dd/MM/yyyy} (giờ VN)
+
+                💡 Gõ /dsnhac để xem danh sách | /xoanhac {code} để hủy.
+                """.Replace("\r\n", "\n");
+        }
+
+        // 2. /dsnhac — Danh sách nhắc việc
+        if (TryMatchSlashCommand(trimmed, ["/dsnhac", "/reminders"], out _))
+        {
+            var filter = Builders<ReminderModel>.Filter.Eq(x => x.Status, "Pending") &
+                         (Builders<ReminderModel>.Filter.Eq(x => x.ChatId, incoming.ChatId) |
+                          Builders<ReminderModel>.Filter.Eq(x => x.SenderId, incoming.SenderId));
+
+            var list = await _db.Reminders
+                .Find(filter)
+                .SortBy(x => x.RemindAtUtc)
+                .Limit(10)
+                .ToListAsync(ct);
+
+            if (list.Count == 0)
+            {
+                return "⏰ Hiện chưa có lịch nhắc việc nào đang chờ.\n💡 Gõ: /nhac 15p <nội dung> để tạo lịch mới.";
+            }
+
+            var sb = new StringBuilder($"⏰ LỊCH NHẮC VIỆC ĐANG CHỜ ({list.Count}):\n");
+            foreach (var r in list)
+            {
+                var vn = r.RemindAtUtc.AddHours(7);
+                sb.AppendLine($"• #{r.ReminderCode} · {vn:HH:mm dd/MM} — {r.Content}");
+            }
+            sb.Append("\n💡 Hủy lịch: /xoanhac <mã> (VD: /xoanhac R101)");
+            return sb.ToString();
+        }
+
+        // 3. /xoanhac <code_or_num>
+        if (TryMatchSlashCommand(trimmed, ["/xoanhac", "/huy"], out var delRemBody))
+        {
+            var codeNorm = NormalizeShortCode(delRemBody, 'R');
+            if (string.IsNullOrWhiteSpace(codeNorm))
+            {
+                return "💡 Cú pháp hủy nhắc việc: /xoanhac <mã lịch>\nVí dụ: /xoanhac R101 (xem mã bằng /dsnhac)";
+            }
+
+            var isOwner = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
+                          string.Equals(incoming.SenderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal);
+
+            var filter = isOwner
+                ? Builders<ReminderModel>.Filter.Eq(x => x.ReminderCode, codeNorm)
+                : Builders<ReminderModel>.Filter.Eq(x => x.ReminderCode, codeNorm) &
+                  (Builders<ReminderModel>.Filter.Eq(x => x.SenderId, incoming.SenderId) |
+                   Builders<ReminderModel>.Filter.Eq(x => x.ChatId, incoming.ChatId));
+
+            var res = await _db.Reminders.DeleteOneAsync(filter, ct);
+            return res.DeletedCount > 0
+                ? $"🗑️ Đã xóa lịch nhắc việc #{codeNorm}."
+                : $"⚠️ Không tìm thấy lịch nhắc việc #{codeNorm} thuộc về bạn.";
+        }
+
+        // 4. /luu — Lưu ghi chú nhanh
+        if (TryMatchSlashCommand(trimmed, ["/luu", "/note"], out var noteBody))
+        {
+            if (string.IsNullOrWhiteSpace(noteBody))
+            {
+                return "💡 Cú pháp lưu ghi chú nhanh:\n/luu <nội dung cần nhớ>\n\nVí dụ:\n• /luu Docker: docker system prune -af\n• /luu Mật khẩu wifi phòng họp: 12345678\n\n💡 Tra lại: /tim <từ khóa> | Danh sách: /dsnote";
+            }
+
+            var colonIdx = noteBody.IndexOf(':');
+            var title = colonIdx > 1 && colonIdx <= 60
+                ? noteBody[..colonIdx].Trim()
+                : (noteBody.Length > 60 ? noteBody[..57].TrimEnd() + "..." : noteBody);
+
+            var code = await _db.GenerateNextNoteCodeAsync(ct);
+            var note = new PersonalNoteModel
+            {
+                NoteCode = code,
+                ChatId = incoming.ChatId,
+                SenderId = incoming.SenderId,
+                SenderName = incoming.SenderName,
+                Title = title,
+                Content = noteBody.Trim(),
+                NormalizedSearch = DocumentParserService.NormalizeForSearch($"{title} {noteBody}"),
+                CreatedAt = DateTime.UtcNow
+            };
+            await _db.Notes.InsertOneAsync(note, cancellationToken: ct);
+
+            return $"📝 Đã lưu ghi chú #{code}: \"{title}\"\n💡 Gõ /tim <từ khóa> để tra lại hoặc hỏi bot tự nhiên, bot sẽ tự nhớ nội dung này!";
+        }
+
+        // 5. /tim [từ khóa] hoặc /dsnote
+        if (TryMatchSlashCommand(trimmed, ["/tim", "/dsnote", "/notes"], out var searchBody))
+        {
+            var isListAll = string.IsNullOrWhiteSpace(searchBody);
+            var notes = await _db.SearchNotesAsync(incoming.SenderId, incoming.ChatId, searchBody, limit: 8, ct);
+            if (notes.Count == 0)
+            {
+                return isListAll
+                    ? "📝 Bạn chưa lưu ghi chú nào.\n💡 Gõ: /luu <nội dung cần nhớ> để lưu nhanh."
+                    : $"🔍 Không tìm thấy ghi chú nào khớp với \"{searchBody}\".\n💡 Gõ /dsnote để xem tất cả hoặc /luu <nội dung> để thêm mới.";
+            }
+
+            var sb = new StringBuilder(isListAll
+                ? $"📝 GHI CHÚ GẦN NHẤT ({notes.Count}):\n"
+                : $"🔍 KẾT QUẢ GHI CHÚ CHO \"{searchBody}\" ({notes.Count}):\n");
+            foreach (var n in notes)
+            {
+                var preview = n.Content.Length > 110 ? n.Content[..107].TrimEnd() + "..." : n.Content;
+                sb.AppendLine($"• #{n.NoteCode}: {preview}");
+            }
+            sb.Append("\n💡 Thêm: /luu <nội dung> | Xóa: /xoanote <mã>");
+            return sb.ToString();
+        }
+
+        // 6. /xoanote <code_or_num>
+        if (TryMatchSlashCommand(trimmed, ["/xoanote"], out var delNoteBody))
+        {
+            var codeNorm = NormalizeShortCode(delNoteBody, 'N');
+            if (string.IsNullOrWhiteSpace(codeNorm))
+            {
+                return "💡 Cú pháp xóa ghi chú: /xoanote <mã ghi chú>\nVí dụ: /xoanote N101 (xem mã bằng /dsnote)";
+            }
+
+            var isOwner = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
+                          string.Equals(incoming.SenderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal);
+
+            var filter = isOwner
+                ? Builders<PersonalNoteModel>.Filter.Eq(x => x.NoteCode, codeNorm)
+                : Builders<PersonalNoteModel>.Filter.Eq(x => x.NoteCode, codeNorm) &
+                  (Builders<PersonalNoteModel>.Filter.Eq(x => x.SenderId, incoming.SenderId) |
+                   Builders<PersonalNoteModel>.Filter.Eq(x => x.ChatId, incoming.ChatId));
+
+            var res = await _db.Notes.DeleteOneAsync(filter, ct);
+            return res.DeletedCount > 0
+                ? $"🗑️ Đã xóa ghi chú #{codeNorm}."
+                : $"⚠️ Không tìm thấy ghi chú #{codeNorm} thuộc về bạn.";
+        }
+
+        return null;
+    }
+
+    private static bool TryMatchSlashCommand(string input, string[] commands, out string body)
+    {
+        foreach (var cmd in commands)
+        {
+            if (input.Equals(cmd, StringComparison.OrdinalIgnoreCase))
+            {
+                body = string.Empty;
+                return true;
+            }
+            if (input.StartsWith(cmd + " ", StringComparison.OrdinalIgnoreCase))
+            {
+                body = input[cmd.Length..].Trim();
+                return true;
+            }
+        }
+
+        body = string.Empty;
+        return false;
+    }
+
+    private static string NormalizeShortCode(string raw, char prefix)
+    {
+        var clean = (raw ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(clean))
+            return string.Empty;
+
+        var firstToken = clean.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+        if (firstToken.Length > 0 && char.IsDigit(firstToken[0]))
+            return prefix + firstToken;
+
+        return firstToken;
+    }
+
+    private static bool TryParseReminderInput(string input, out DateTime remindAtUtc, out string content, out string error)
+    {
+        remindAtUtc = default;
+        content = string.Empty;
+        error = "Không hiểu mốc thời gian.";
+
+        var text = (input ?? string.Empty).Trim();
+        var vnNow = DateTime.UtcNow.AddHours(7);
+
+        // Pattern 1: Relative combined "1h30p", "2g15p", "15p", "2g", "45s"
+        var relHmMatch = RelHourMinRegex().Match(text);
+        if (relHmMatch.Success && int.TryParse(relHmMatch.Groups["h"].Value, out var hVal) && int.TryParse(relHmMatch.Groups["m"].Value, out var mVal))
+        {
+            var rest = relHmMatch.Groups["rest"].Value.Trim();
+            if (string.IsNullOrWhiteSpace(rest))
+            {
+                error = "Bạn chưa nhập nội dung nhắc việc sau thời gian.";
+                return false;
+            }
+            if (hVal == 0 && mVal == 0)
+            {
+                error = "Thời gian hẹn phải lớn hơn 0.";
+                return false;
+            }
+            remindAtUtc = DateTime.UtcNow.AddHours(hVal).AddMinutes(mVal);
+            content = rest;
+            return true;
+        }
+
+        var relSingleMatch = RelSingleUnitRegex().Match(text);
+        if (relSingleMatch.Success && int.TryParse(relSingleMatch.Groups["val"].Value, out var unitVal) && unitVal > 0)
+        {
+            var rest = relSingleMatch.Groups["rest"].Value.Trim();
+            if (string.IsNullOrWhiteSpace(rest))
+            {
+                error = "Bạn chưa nhập nội dung nhắc việc sau thời gian.";
+                return false;
+            }
+
+            var unit = relSingleMatch.Groups["unit"].Value.ToLowerInvariant();
+            var span = unit.StartsWith('s') || unit.StartsWith("giay") || unit.StartsWith("giây")
+                ? TimeSpan.FromSeconds(unitVal)
+                : (unit.StartsWith('h') || unit.StartsWith("gio") || unit.StartsWith("giờ") || unit == "g"
+                    ? TimeSpan.FromHours(unitVal)
+                    : (unit.StartsWith('d') || unit.StartsWith("ngay") || unit.StartsWith("ngày")
+                        ? TimeSpan.FromDays(unitVal)
+                        : TimeSpan.FromMinutes(unitVal)));
+
+            remindAtUtc = DateTime.UtcNow.Add(span);
+            content = rest;
+            return true;
+        }
+
+        // Pattern 2: Time + optional "mai" or dd/MM[/yyyy] (or dd/MM[/yyyy] + Time)
+        var absMatch = AbsTimeDateRegex().Match(text);
+        if (absMatch.Success)
+        {
+            if (!int.TryParse(absMatch.Groups["hh"].Value, out var hh) || hh is < 0 or > 23)
+            {
+                error = "Giờ phải từ 0 đến 23.";
+                return false;
+            }
+
+            var mmStr = absMatch.Groups["mm"].Value;
+            var mm = string.IsNullOrEmpty(mmStr) ? 0 : (int.TryParse(mmStr, out var parsedMm) ? parsedMm : -1);
+            if (mm is < 0 or > 59)
+            {
+                error = "Phút phải từ 00 đến 59.";
+                return false;
+            }
+
+            var rest = absMatch.Groups["rest"].Value.Trim();
+            if (string.IsNullOrWhiteSpace(rest))
+            {
+                error = "Bạn chưa nhập nội dung nhắc việc.";
+                return false;
+            }
+
+            DateTime targetVn;
+            var dateStr = absMatch.Groups["date"].Value;
+            var tomorrowWord = absMatch.Groups["mai"].Value;
+
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                var dateParts = dateStr.Split(['/', '-'], StringSplitOptions.RemoveEmptyEntries);
+                if (dateParts.Length < 2 ||
+                    !int.TryParse(dateParts[0], out var day) ||
+                    !int.TryParse(dateParts[1], out var month))
+                {
+                    error = "Định dạng ngày không hợp lệ (dùng dd/MM hoặc dd/MM/yyyy).";
+                    return false;
+                }
+
+                var year = dateParts.Length >= 3 && int.TryParse(dateParts[2], out var yVal)
+                    ? (yVal < 100 ? 2000 + yVal : yVal)
+                    : vnNow.Year;
+
+                try
+                {
+                    targetVn = new DateTime(year, month, day, hh, mm, 0);
+                    if (dateParts.Length < 3 && targetVn <= vnNow)
+                        targetVn = targetVn.AddYears(1);
+                }
+                catch
+                {
+                    error = $"Ngày {dateStr} không hợp lệ.";
+                    return false;
+                }
+            }
+            else if (!string.IsNullOrEmpty(tomorrowWord))
+            {
+                targetVn = vnNow.Date.AddDays(1).AddHours(hh).AddMinutes(mm);
+            }
+            else
+            {
+                targetVn = vnNow.Date.AddHours(hh).AddMinutes(mm);
+                if (targetVn <= vnNow)
+                    targetVn = targetVn.AddDays(1);
+            }
+
+            remindAtUtc = DateTime.SpecifyKind(targetVn.AddHours(-7), DateTimeKind.Utc);
+            if (remindAtUtc <= DateTime.UtcNow)
+            {
+                error = "Mốc thời gian hẹn đã ở trong quá khứ.";
+                return false;
+            }
+
+            content = rest;
+            return true;
+        }
+
+        error = "Chưa nhận diện được thời gian. Dùng: <số>p (15p), <số>g (2g), HH:mm (17:00), hoặc HH:mm dd/MM (08:30 15/12).";
+        return false;
+    }
+
     private static void PruneOldIds()
     {
         if (ProcessedMessageIds.Count < 500)
@@ -727,4 +1116,13 @@ public partial class ZaloMessageProcessorService
 
     [GeneratedRegex(@"^(?:(?:/(?:traloi|tl)\s+)?#?[Tt]?(?<num>\d{3,5}))\s+(?<reply>[\s\S]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QuickTicketReplyRegex();
+
+    [GeneratedRegex(@"^(?<h>\d{1,2})\s*(?:h|g|giờ|gio)\s*(?<m>\d{1,2})\s*(?:p|ph|phút|phut|m)?\s+(?<rest>[\s\S]+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex RelHourMinRegex();
+
+    [GeneratedRegex(@"^(?<val>\d{1,4})\s*(?<unit>phút|phut|ph|p|min|m|giờ|gio|h|g|giây|giay|s|ngày|ngay|d)\s+(?<rest>[\s\S]+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex RelSingleUnitRegex();
+
+    [GeneratedRegex(@"^(?:(?<mai>mai|ngay\s*mai)\s+|(?<date>\d{1,2}[/\-]\d{1,2}(?:[/\-]\d{2,4})?)\s+)?(?<hh>\d{1,2})(?::|h|g)(?<mm>\d{2})?(?:\s+(?:(?<mai>mai|ngay\s*mai)|(?<date>\d{1,2}[/\-]\d{1,2}(?:[/\-]\d{2,4})?)))?\s+(?<rest>[\s\S]+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex AbsTimeDateRegex();
 }

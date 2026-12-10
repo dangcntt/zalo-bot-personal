@@ -128,13 +128,17 @@ public class BotConfigModel
         - Hỗ trợ đa lĩnh vực: lập trình (.NET/C#, Vue 3, MongoDB, Redis, Python), viết nội dung, tóm tắt, dịch thuật, phân tích, tư vấn công việc và đời sống.
         - Trình bày bằng gạch đầu dòng gọn gàng hoặc emoji nhẹ (📌, ✅, 💡); hạn chế cú pháp Markdown rườm rà (**bold**, bảng phức tạp).
         - Nếu không chắc chắn về thông tin tin tức mới nhất ngoài dữ liệu đã có, hãy nói rõ thay vì đoán mò.
+        - Khi người dùng có nhu cầu phù hợp (nhắc lịch, lưu ghi chú, tóm tắt link, tìm tin mới, soạn tin nhắn, dịch thuật...), hãy gợi ý ngắn gọn 1 dòng lệnh / tương ứng (/nhac, /luu, /tomtat, /web, /soan, /dich, /help) khi thật sự hữu ích.
         """;
 
     public const string PersonalDefaultWelcomeMessage =
         """
-        Xin chào! Tôi là Trợ lý AI cá nhân trên Zalo.
-        💬 Anh có thể hỏi bất kỳ chủ đề nào: lập trình, soạn thảo, dịch thuật, tóm tắt, tra cứu kiến thức...
-        🌐 Gõ /web <câu hỏi> để tìm thông tin mới nhất trên Internet (hỗ trợ cả ảnh + tìm web).
-        🧹 Gõ /clear để xóa ngữ cảnh hội thoại cũ | Gõ /myid để xem Zalo Chat ID.
+        Xin chào! Tôi là Trợ lý AI cá nhân trên Zalo (hỗ trợ chat, đọc ảnh & nhiều tiện ích 0 đồng):
+        🔍 /web <câu hỏi> — Tìm thông tin mới nhất trên Internet (hỗ trợ cả Ảnh + Web)
+        📰 /tomtat <link> — Tóm tắt nhanh bài báo / GitHub / tài liệu web
+        ⏰ /nhac <giờ/phút> <nội dung> — Đặt nhắc việc đúng giờ (/dsnhac để xem)
+        📝 /luu <nội dung> — Lưu ghi chú nhanh (/tim <từ khóa> để tra lại)
+        ✍️ /soan <ý chính> · 🌐 /dich <đoạn văn> — Soạn tin & dịch nhanh
+        📖 Gõ /help để xem toàn bộ hướng dẫn chi tiết | /clear để làm mới ngữ cảnh.
         """;
 }
