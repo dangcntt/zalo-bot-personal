@@ -1506,11 +1506,11 @@ public partial class AiReplyService
             queryText = trimmed[8..].Trim();
         }
 
-        if (!allowAutoWebSearch)
-            return (false, queryText);
-
         if (explicitWeb)
             return (true, queryText);
+
+        if (!allowAutoWebSearch)
+            return (false, queryText);
 
         return (!string.IsNullOrWhiteSpace(normalized) && WebSearchIntentRegex().IsMatch(normalized), queryText);
     }
