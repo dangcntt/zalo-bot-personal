@@ -759,6 +759,30 @@
           </div>
 
           <div class="field">
+            <label for="cfgOpenRouterKey">OpenRouter API Key ($0 — Web Search &amp; Dự phòng) <span id="lblOpenRouterStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+            <input type="password" id="cfgOpenRouterKey" placeholder="Dán mã sk-or-v1-... (để trống nếu giữ nguyên)" autocomplete="off" />
+            <div class="hint">Hiện tại: <span id="lblOpenRouterMasked">Chưa cấu hình</span> · <a href="#" id="lnkClearOpenRouter" style="color:var(--danger)">Xóa Key</a></div>
+          </div>
+
+          <div class="field">
+            <label for="cfgOpenRouterModel">Model OpenRouter (mặc định <code>openrouter/free</code>)</label>
+            <input type="text" id="cfgOpenRouterModel" placeholder="openrouter/free" />
+            <div class="hint">Tự định tuyến sang các model <code>:free</code> đang rảnh (hỗ trợ cả Web Search và Đọc ảnh).</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgAiPrimaryProvider">Ưu tiên AI chính (Chế độ Cá nhân)</label>
+            <select id="cfgAiPrimaryProvider">
+              <option value="Gemini">Gemini chính + OpenRouter Dự phòng &amp; Web Search (Khuyên dùng)</option>
+              <option value="OpenRouter">OpenRouter (openrouter/free) chính + Gemini Dự phòng</option>
+            </select>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-weight:500; cursor:pointer;">
+              <input type="checkbox" id="cfgEnableWebSearch" checked />
+              Tự động tìm kiếm Web thời gian thực qua OpenRouter (hỗ trợ <code>/web</code> và Ảnh + Web Search)
+            </label>
+          </div>
+
+          <div class="field">
             <label for="cfgBotToken">Zalo Bot Token <span id="lblTokenStatus" class="badge badge-ok" style="margin-left:6px">Đã cấu hình</span></label>
             <input type="password" id="cfgBotToken" placeholder="Chỉ nhập khi muốn đổi Bot Token mới" autocomplete="off" />
             <div class="hint">Đang dùng: <span id="lblTokenMasked">—</span></div>
@@ -1298,17 +1322,23 @@
 
     // Config
     let clearGeminiRequested = false;
+    let clearOpenRouterRequested = false;
     async function loadConfig() {
       try {
         const res = await fetch('/api/bot/config');
         const c = await res.json();
         clearGeminiRequested = false;
+        clearOpenRouterRequested = false;
         $('cfgBotMode').value = c.botMode || 'Hscbcc';
         $('cfgAllowedChatIds').value = c.allowedChatIds || '';
         $('cfgGeminiKey').value = '';
+        $('cfgOpenRouterKey').value = '';
         $('cfgBotToken').value = '';
         $('cfgWebhookSecret').value = '';
         setGeminiModelValue(c.geminiModel || 'gemini-2.5-flash');
+        $('cfgOpenRouterModel').value = c.openRouterModel || 'openrouter/free';
+        $('cfgAiPrimaryProvider').value = c.aiPrimaryProvider || 'Gemini';
+        $('cfgEnableWebSearch').checked = c.enableWebSearch !== false;
         $('cfgPolling').checked = c.enablePolling !== false;
         $('cfgPublicBaseUrl').value = c.publicBaseUrl || '';
         $('cfgSendPhotos').checked = c.enableSendPhotos !== false;
@@ -1327,6 +1357,10 @@
         $('lblGeminiStatus').className = c.hasGeminiApiKey ? 'badge badge-ok' : 'badge badge-warn';
         $('lblGeminiStatus').textContent = c.hasGeminiApiKey ? 'Đã kích hoạt' : 'Chưa gắn';
         $('lblGeminiMasked').textContent = c.hasGeminiApiKey ? c.geminiApiKeyMasked : 'Chưa cấu hình (chế độ 0 đồng)';
+
+        $('lblOpenRouterStatus').className = c.hasOpenRouterKey ? 'badge badge-ok' : 'badge badge-warn';
+        $('lblOpenRouterStatus').textContent = c.hasOpenRouterKey ? 'Đã kích hoạt' : 'Chưa gắn';
+        $('lblOpenRouterMasked').textContent = c.hasOpenRouterKey ? (c.openRouterApiKeyMasked || 'Đã cấu hình') : 'Chưa cấu hình';
 
         $('lblTokenStatus').className = c.hasBotToken ? 'badge badge-ok' : 'badge badge-err';
         $('lblTokenStatus').textContent = c.hasBotToken ? 'Đã cấu hình' : 'Thiếu Token';
@@ -1391,6 +1425,14 @@
       showToast('Bấm "Lưu cấu hình" để xác nhận xóa Gemini Key.');
     });
 
+    $('lnkClearOpenRouter').addEventListener('click', (e) => {
+      e.preventDefault();
+      clearOpenRouterRequested = true;
+      $('cfgOpenRouterKey').value = '';
+      $('lblOpenRouterMasked').textContent = 'Sẽ xóa Key OpenRouter khi bấm Lưu';
+      showToast('Bấm "Lưu cấu hình" để xác nhận xóa OpenRouter Key.');
+    });
+
     $('btnSaveConfig').addEventListener('click', async () => {
       const payload = {
         botMode: $('cfgBotMode').value,
@@ -1399,6 +1441,11 @@
         geminiApiKey: $('cfgGeminiKey').value.trim() || null,
         clearGeminiApiKey: clearGeminiRequested,
         geminiModel: $('cfgGeminiModel').value,
+        openRouterApiKey: $('cfgOpenRouterKey').value.trim() || null,
+        clearOpenRouterApiKey: clearOpenRouterRequested,
+        openRouterModel: $('cfgOpenRouterModel').value.trim() || 'openrouter/free',
+        aiPrimaryProvider: $('cfgAiPrimaryProvider').value,
+        enableWebSearch: $('cfgEnableWebSearch').checked,
         enablePolling: $('cfgPolling').checked,
         publicBaseUrl: $('cfgPublicBaseUrl').value.trim(),
         webhookSecretToken: $('cfgWebhookSecret').value.trim() || null,

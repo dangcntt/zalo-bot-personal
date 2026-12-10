@@ -10,6 +10,16 @@ public class BotConfigUpdateDto
 
     public string? GeminiModel { get; set; }
 
+    public string? OpenRouterApiKey { get; set; }
+
+    public bool ClearOpenRouterApiKey { get; set; }
+
+    public string? OpenRouterModel { get; set; }
+
+    public string? AiPrimaryProvider { get; set; }
+
+    public bool? EnableWebSearch { get; set; }
+
     public string? SystemPrompt { get; set; }
 
     public string? WelcomeMessage { get; set; }

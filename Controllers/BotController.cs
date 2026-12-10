@@ -50,6 +50,20 @@ public class BotController : ControllerBase
         var quotaPercent = Math.Round(quota.MessagesSent * 100.0 / MonthlyQuotaModel.BasicMessageLimit, 1);
         var quotaLevel = quotaPercent >= 95 ? "danger" : (quotaPercent >= 80 ? "warning" : "ok");
 
+        var hasGemini = !string.IsNullOrWhiteSpace(config.GeminiApiKey);
+        var hasOpenRouter = !string.IsNullOrWhiteSpace(config.OpenRouterApiKey);
+        var aiModeLabel = (hasGemini, hasOpenRouter) switch
+        {
+            (true, true) => string.Equals(config.AiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                ? $"OpenRouter ({config.OpenRouterModel}) + Gemini"
+                : $"Gemini ({config.GeminiModel}) + OpenRouter Web",
+            (true, false) => $"Gemini AI ({config.GeminiModel})",
+            (false, true) => $"OpenRouter ({config.OpenRouterModel})",
+            _ => config.IsPersonalMode
+                ? "Chưa gắn Gemini / OpenRouter API Key"
+                : "Tra cứu HDSD trực tiếp (0 đồng — chưa gắn Gemini API Key)"
+        };
+
         return Ok(new
         {
             online = botInfo.Ok,
@@ -58,12 +72,12 @@ public class BotController : ControllerBase
             isPersonalMode = config.IsPersonalMode,
             allowedChatIds = config.AllowedChatIds,
             autoQuotaSaver = config.AutoQuotaSaver,
-            aiMode = string.IsNullOrWhiteSpace(config.GeminiApiKey)
-                ? (config.IsPersonalMode
-                    ? "Chưa gắn Gemini API Key"
-                    : "Tra cứu HDSD trực tiếp (0 đồng — chưa gắn Gemini API Key)")
-                : $"Gemini AI ({config.GeminiModel})",
-            hasGeminiKey = !string.IsNullOrWhiteSpace(config.GeminiApiKey),
+            aiMode = aiModeLabel,
+            hasGeminiKey = hasGemini,
+            hasOpenRouterKey = hasOpenRouter,
+            openRouterModel = config.OpenRouterModel,
+            aiPrimaryProvider = config.AiPrimaryProvider,
+            enableWebSearch = config.EnableWebSearch,
             hasBotToken = !string.IsNullOrWhiteSpace(config.BotToken),
             pollingEnabled = config.EnablePolling,
             pollingActive = _pollingWorker.IsPollingActive,
@@ -143,6 +157,11 @@ public class BotController : ControllerBase
             hasGeminiApiKey = !string.IsNullOrWhiteSpace(config.GeminiApiKey),
             geminiApiKeyMasked = MaskSecret(config.GeminiApiKey),
             geminiModel = config.GeminiModel,
+            hasOpenRouterKey = !string.IsNullOrWhiteSpace(config.OpenRouterApiKey),
+            openRouterApiKeyMasked = MaskSecret(config.OpenRouterApiKey),
+            openRouterModel = config.OpenRouterModel,
+            aiPrimaryProvider = config.AiPrimaryProvider,
+            enableWebSearch = config.EnableWebSearch,
             systemPrompt = config.SystemPrompt,
             welcomeMessage = config.WelcomeMessage,
             fallbackMessage = config.FallbackMessage,
@@ -184,6 +203,24 @@ public class BotController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(dto.GeminiModel))
             config.GeminiModel = dto.GeminiModel.Trim();
+
+        if (dto.ClearOpenRouterApiKey)
+            config.OpenRouterApiKey = string.Empty;
+        else if (!string.IsNullOrWhiteSpace(dto.OpenRouterApiKey))
+            config.OpenRouterApiKey = dto.OpenRouterApiKey.Trim();
+
+        if (dto.OpenRouterModel is not null)
+            config.OpenRouterModel = string.IsNullOrWhiteSpace(dto.OpenRouterModel) ? "openrouter/free" : dto.OpenRouterModel.Trim();
+
+        if (!string.IsNullOrWhiteSpace(dto.AiPrimaryProvider))
+        {
+            config.AiPrimaryProvider = string.Equals(dto.AiPrimaryProvider.Trim(), BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                ? BotConfigModel.ProviderOpenRouter
+                : BotConfigModel.ProviderGemini;
+        }
+
+        if (dto.EnableWebSearch.HasValue)
+            config.EnableWebSearch = dto.EnableWebSearch.Value;
 
         var defaultSysForNewMode = config.IsPersonalMode
             ? BotConfigModel.PersonalDefaultSystemPrompt

@@ -14,6 +14,10 @@ public class BotConfigModel
 
     public const string ModePersonal = "Personal";
 
+    public const string ProviderGemini = "Gemini";
+
+    public const string ProviderOpenRouter = "OpenRouter";
+
     public string BotMode { get; set; } = ModeHscbcc;
 
     public string AllowedChatIds { get; set; } = string.Empty;
@@ -43,6 +47,14 @@ public class BotConfigModel
     public string GeminiApiKey { get; set; } = string.Empty;
 
     public string GeminiModel { get; set; } = "gemini-2.5-flash";
+
+    public string OpenRouterApiKey { get; set; } = string.Empty;
+
+    public string OpenRouterModel { get; set; } = "openrouter/free";
+
+    public string AiPrimaryProvider { get; set; } = ProviderGemini;
+
+    public bool EnableWebSearch { get; set; } = true;
 
     public string SystemPrompt { get; set; } = DefaultSystemPrompt;
 
@@ -122,6 +134,7 @@ public class BotConfigModel
         """
         Xin chào! Tôi là Trợ lý AI cá nhân trên Zalo.
         💬 Anh có thể hỏi bất kỳ chủ đề nào: lập trình, soạn thảo, dịch thuật, tóm tắt, tra cứu kiến thức...
+        🌐 Gõ /web <câu hỏi> để tìm thông tin mới nhất trên Internet (hỗ trợ cả ảnh + tìm web).
         🧹 Gõ /clear để xóa ngữ cảnh hội thoại cũ | Gõ /myid để xem Zalo Chat ID.
         """;
 }

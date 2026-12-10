@@ -28,6 +28,11 @@ builder.Services.AddHttpClient("GeminiClient", client =>
     client.Timeout = TimeSpan.FromSeconds(60);
 });
 
+builder.Services.AddHttpClient("OpenRouterClient", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(60);
+});
+
 builder.Services.AddSingleton<BotMongoContext>();
 builder.Services.AddSingleton<DocumentParserService>();
 builder.Services.AddSingleton<KnowledgeBaseService>();

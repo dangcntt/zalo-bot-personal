@@ -78,6 +78,10 @@ public class BotMongoContext
         var envBotToken = _configuration["ZaloBot:BotToken"]?.Trim() ?? string.Empty;
         var envGeminiKey = _configuration["ZaloBot:GeminiApiKey"]?.Trim() ?? string.Empty;
         var envGeminiModel = _configuration["ZaloBot:GeminiModel"]?.Trim();
+        var envOpenRouterKey = _configuration["ZaloBot:OpenRouterApiKey"]?.Trim() ?? string.Empty;
+        var envOpenRouterModel = _configuration["ZaloBot:OpenRouterModel"]?.Trim();
+        var envAiPrimaryProvider = _configuration["ZaloBot:AiPrimaryProvider"]?.Trim();
+        var envEnableWebSearch = _configuration.GetValue<bool?>("ZaloBot:EnableWebSearch") ?? true;
         var envWebhookSecret = _configuration["ZaloBot:WebhookSecretToken"]?.Trim() ?? string.Empty;
         var envEnablePolling = _configuration.GetValue<bool?>("ZaloBot:EnablePolling") ?? true;
         var envPublicBaseUrl = _configuration["ZaloBot:PublicBaseUrl"]?.Trim() ?? string.Empty;
@@ -108,6 +112,23 @@ public class BotMongoContext
             if (string.IsNullOrWhiteSpace(existing.GeminiModel))
             {
                 existing.GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.OpenRouterApiKey) && !string.IsNullOrWhiteSpace(envOpenRouterKey))
+            {
+                existing.OpenRouterApiKey = envOpenRouterKey;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.OpenRouterModel))
+            {
+                existing.OpenRouterModel = string.IsNullOrWhiteSpace(envOpenRouterModel) ? "openrouter/free" : envOpenRouterModel;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.AiPrimaryProvider))
+            {
+                existing.AiPrimaryProvider = string.Equals(envAiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                    ? BotConfigModel.ProviderOpenRouter
+                    : BotConfigModel.ProviderGemini;
                 changed = true;
             }
             if (string.IsNullOrWhiteSpace(existing.PublicBaseUrl) && !string.IsNullOrWhiteSpace(envPublicBaseUrl))
@@ -155,6 +176,12 @@ public class BotMongoContext
             BotToken = envBotToken,
             GeminiApiKey = envGeminiKey,
             GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel,
+            OpenRouterApiKey = envOpenRouterKey,
+            OpenRouterModel = string.IsNullOrWhiteSpace(envOpenRouterModel) ? "openrouter/free" : envOpenRouterModel,
+            AiPrimaryProvider = string.Equals(envAiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                ? BotConfigModel.ProviderOpenRouter
+                : BotConfigModel.ProviderGemini,
+            EnableWebSearch = envEnableWebSearch,
             EnablePolling = envEnablePolling,
             WebhookSecretToken = envWebhookSecret,
             PublicBaseUrl = envPublicBaseUrl,
