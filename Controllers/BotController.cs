@@ -1,0 +1,621 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using MongoDB.Driver;
+using ZaloBotHSCB.Models;
+using ZaloBotHSCB.Services;
+
+namespace ZaloBotHSCB.Controllers;
+
+[ApiController]
+public class BotController : ControllerBase
+{
+    private readonly BotMongoContext _db;
+    private readonly ZaloBotClient _zaloClient;
+    private readonly AiReplyService _aiReply;
+    private readonly ZaloMessageProcessorService _processor;
+    private readonly ZaloPollingWorker _pollingWorker;
+    private readonly KnowledgeBaseService _kb;
+    private readonly IWebHostEnvironment _env;
+
+    public BotController(
+        BotMongoContext db,
+        ZaloBotClient zaloClient,
+        AiReplyService aiReply,
+        ZaloMessageProcessorService processor,
+        ZaloPollingWorker pollingWorker,
+        KnowledgeBaseService kb,
+        IWebHostEnvironment env)
+    {
+        _db = db;
+        _zaloClient = zaloClient;
+        _aiReply = aiReply;
+        _processor = processor;
+        _pollingWorker = pollingWorker;
+        _kb = kb;
+        _env = env;
+    }
+
+    [HttpGet("/api/bot/status")]
+    public async Task<IActionResult> GetStatus(CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var botInfo = await _zaloClient.GetMeAsync(config.BotToken, ct);
+        var docCount = await _db.KbDocuments.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var chunkCount = await _db.KbChunks.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var logCount = await _db.ChatLogs.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var pendingTickets = await _db.SupportTickets.CountDocumentsAsync(x => x.Status == "Pending", cancellationToken: ct);
+        var guideImageCount = CountGuideImages();
+        var quota = await _db.GetOrInitMonthlyQuotaAsync(ct);
+        var quotaPercent = Math.Round(quota.MessagesSent * 100.0 / MonthlyQuotaModel.BasicMessageLimit, 1);
+        var quotaLevel = quotaPercent >= 95 ? "danger" : (quotaPercent >= 80 ? "warning" : "ok");
+
+        return Ok(new
+        {
+            online = botInfo.Ok,
+            botInfo,
+            botMode = config.BotMode,
+            isPersonalMode = config.IsPersonalMode,
+            allowedChatIds = config.AllowedChatIds,
+            autoQuotaSaver = config.AutoQuotaSaver,
+            aiMode = string.IsNullOrWhiteSpace(config.GeminiApiKey)
+                ? (config.IsPersonalMode
+                    ? "Chưa gắn Gemini API Key"
+                    : "Tra cứu HDSD trực tiếp (0 đồng — chưa gắn Gemini API Key)")
+                : $"Gemini AI ({config.GeminiModel})",
+            hasGeminiKey = !string.IsNullOrWhiteSpace(config.GeminiApiKey),
+            hasBotToken = !string.IsNullOrWhiteSpace(config.BotToken),
+            pollingEnabled = config.EnablePolling,
+            pollingActive = _pollingWorker.IsPollingActive,
+            lastPollAtUtc = _pollingWorker.LastPollAtUtc,
+            lastPollingError = _pollingWorker.LastPollingError,
+            publicBaseUrl = config.PublicBaseUrl,
+            hasWebhookSecret = !string.IsNullOrWhiteSpace(config.WebhookSecretToken),
+            enableSendPhotos = config.EnableSendPhotos,
+            adminZaloChatId = config.AdminZaloChatId,
+            enableAdminEscalation = config.EnableAdminEscalation,
+            guideImageCount,
+            docsFolder = _kb.GetDocsFolderPath(),
+            quota = new
+            {
+                monthKey = quota.MonthKey,
+                accountTier = string.IsNullOrWhiteSpace(botInfo.AccountType) ? "BASIC" : botInfo.AccountType,
+                messagesSent = quota.MessagesSent,
+                photosSent = quota.PhotosSent,
+                messageLimit = MonthlyQuotaModel.BasicMessageLimit,
+                percentUsed = quotaPercent,
+                level = quotaLevel,
+                uniqueUsers = quota.UniqueUserIds.Count,
+                userLimit = MonthlyQuotaModel.BasicUserLimit,
+                uniqueGroups = quota.UniqueGroupIds.Count,
+                groupLimit = MonthlyQuotaModel.BasicGroupLimit,
+                warned80 = quota.Warned80,
+                warned95 = quota.Warned95
+            },
+            stats = new
+            {
+                documents = docCount,
+                chunks = chunkCount,
+                totalMessages = logCount,
+                pendingTickets
+            }
+        });
+    }
+
+    [HttpGet("/api/bot/guides")]
+    public IActionResult GetGuideImages()
+    {
+        var dir = Path.Combine(_env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot"), "guides");
+        if (!Directory.Exists(dir))
+            return Ok(Array.Empty<object>());
+
+        var files = Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(f => f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f)
+            .Select(f =>
+            {
+                var fi = new FileInfo(f);
+                return new
+                {
+                    fileName = fi.Name,
+                    url = $"/guides/{fi.Name}",
+                    sizeKb = Math.Round(fi.Length / 1024.0, 1)
+                };
+            })
+            .ToList();
+
+        return Ok(files);
+    }
+
+    [HttpGet("/api/bot/config")]
+    public async Task<IActionResult> GetConfig(CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        return Ok(new
+        {
+            botMode = config.BotMode,
+            allowedChatIds = config.AllowedChatIds,
+            autoQuotaSaver = config.AutoQuotaSaver,
+            hasBotToken = !string.IsNullOrWhiteSpace(config.BotToken),
+            botTokenMasked = MaskSecret(config.BotToken),
+            hasGeminiApiKey = !string.IsNullOrWhiteSpace(config.GeminiApiKey),
+            geminiApiKeyMasked = MaskSecret(config.GeminiApiKey),
+            geminiModel = config.GeminiModel,
+            systemPrompt = config.SystemPrompt,
+            welcomeMessage = config.WelcomeMessage,
+            fallbackMessage = config.FallbackMessage,
+            enablePolling = config.EnablePolling,
+            publicBaseUrl = config.PublicBaseUrl,
+            enableSendPhotos = config.EnableSendPhotos,
+            adminZaloChatId = config.AdminZaloChatId,
+            enableAdminEscalation = config.EnableAdminEscalation,
+            guideImageCount = CountGuideImages(),
+            hasWebhookSecret = !string.IsNullOrWhiteSpace(config.WebhookSecretToken),
+            webhookSecretMasked = MaskSecret(config.WebhookSecretToken),
+            updatedAt = config.UpdatedAt
+        });
+    }
+
+    [HttpPost("/api/bot/config")]
+    public async Task<IActionResult> UpdateConfig([FromBody] BotConfigUpdateDto dto, CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var previousMode = config.BotMode;
+
+        if (!string.IsNullOrWhiteSpace(dto.BotMode))
+        {
+            config.BotMode = string.Equals(dto.BotMode.Trim(), BotConfigModel.ModePersonal, StringComparison.OrdinalIgnoreCase)
+                ? BotConfigModel.ModePersonal
+                : BotConfigModel.ModeHscbcc;
+        }
+
+        var modeChanged = !string.Equals(previousMode, config.BotMode, StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(dto.BotToken))
+            config.BotToken = dto.BotToken.Trim();
+
+        if (dto.ClearGeminiApiKey)
+            config.GeminiApiKey = string.Empty;
+        else if (!string.IsNullOrWhiteSpace(dto.GeminiApiKey))
+            config.GeminiApiKey = dto.GeminiApiKey.Trim();
+
+        if (!string.IsNullOrWhiteSpace(dto.GeminiModel))
+            config.GeminiModel = dto.GeminiModel.Trim();
+
+        var defaultSysForNewMode = config.IsPersonalMode
+            ? BotConfigModel.PersonalDefaultSystemPrompt
+            : BotConfigModel.DefaultSystemPrompt;
+        var defaultWelcomeForNewMode = config.IsPersonalMode
+            ? BotConfigModel.PersonalDefaultWelcomeMessage
+            : BotConfigModel.DefaultWelcomeMessage;
+
+        if (dto.SystemPrompt is not null)
+        {
+            var trimmedSys = dto.SystemPrompt.Trim();
+            var isOldModeDefault = trimmedSys == BotConfigModel.DefaultSystemPrompt.Trim() ||
+                                   trimmedSys == BotConfigModel.PersonalDefaultSystemPrompt.Trim();
+            config.SystemPrompt = string.IsNullOrWhiteSpace(trimmedSys) || (modeChanged && isOldModeDefault)
+                ? defaultSysForNewMode
+                : trimmedSys;
+        }
+        else if (modeChanged)
+        {
+            config.SystemPrompt = defaultSysForNewMode;
+        }
+
+        if (dto.WelcomeMessage is not null)
+        {
+            var trimmedWelcome = dto.WelcomeMessage.Trim();
+            var isOldWelcomeDefault = trimmedWelcome == BotConfigModel.DefaultWelcomeMessage.Trim() ||
+                                       trimmedWelcome == BotConfigModel.PersonalDefaultWelcomeMessage.Trim();
+            config.WelcomeMessage = string.IsNullOrWhiteSpace(trimmedWelcome) || (modeChanged && isOldWelcomeDefault)
+                ? defaultWelcomeForNewMode
+                : trimmedWelcome;
+        }
+        else if (modeChanged)
+        {
+            config.WelcomeMessage = defaultWelcomeForNewMode;
+        }
+
+        if (dto.FallbackMessage is not null)
+            config.FallbackMessage = string.IsNullOrWhiteSpace(dto.FallbackMessage)
+                ? BotConfigModel.DefaultFallbackMessage
+                : dto.FallbackMessage.Trim();
+
+        if (dto.EnablePolling.HasValue)
+            config.EnablePolling = dto.EnablePolling.Value;
+
+        if (!string.IsNullOrWhiteSpace(dto.WebhookSecretToken))
+            config.WebhookSecretToken = dto.WebhookSecretToken.Trim();
+
+        if (dto.PublicBaseUrl is not null)
+            config.PublicBaseUrl = dto.PublicBaseUrl.Trim().TrimEnd('/');
+
+        if (dto.EnableSendPhotos.HasValue)
+            config.EnableSendPhotos = dto.EnableSendPhotos.Value;
+
+        if (dto.AdminZaloChatId is not null)
+            config.AdminZaloChatId = dto.AdminZaloChatId.Trim();
+
+        if (dto.EnableAdminEscalation.HasValue)
+            config.EnableAdminEscalation = dto.EnableAdminEscalation.Value;
+
+        if (dto.AllowedChatIds is not null)
+            config.AllowedChatIds = dto.AllowedChatIds.Trim();
+
+        if (dto.AutoQuotaSaver.HasValue)
+            config.AutoQuotaSaver = dto.AutoQuotaSaver.Value;
+
+        await _db.SaveConfigAsync(config, ct);
+
+        // Immediately verify connection with Zalo getMe if token present
+        var botInfo = await _zaloClient.GetMeAsync(config.BotToken, ct);
+
+        return Ok(new
+        {
+            message = "Đã lưu cấu hình Bot thành công.",
+            botMode = config.BotMode,
+            online = botInfo.Ok,
+            botInfo,
+            hasGeminiApiKey = !string.IsNullOrWhiteSpace(config.GeminiApiKey)
+        });
+    }
+
+    [HttpPost("/api/bot/gemini-models")]
+    public async Task<IActionResult> ListGeminiModels([FromBody] GeminiModelsRequestDto? dto, CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var apiKey = !string.IsNullOrWhiteSpace(dto?.ApiKey)
+            ? dto.ApiKey.Trim()
+            : config.GeminiApiKey;
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return BadRequest(new { message = "Chưa có Gemini API Key. Hãy dán Key miễn phí từ Google AI Studio trước." });
+        }
+
+        var (ok, models, error) = await _aiReply.ListAvailableGeminiModelsAsync(apiKey, ct);
+        if (!ok)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Không tải được danh sách model từ Google: {error}" });
+        }
+
+        return Ok(new { models });
+    }
+
+    [HttpPost("/api/bot/webhook/register")]
+    public async Task<IActionResult> RegisterWebhook(CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        if (string.IsNullOrWhiteSpace(config.BotToken))
+            return BadRequest(new { message = "Chưa cấu hình Zalo Bot Token." });
+
+        var baseClean = (config.PublicBaseUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (!baseClean.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "PublicBaseUrl phải bắt đầu bằng https:// (ví dụ URL của Render hoặc ClawCloud Run) rồi bấm Lưu cấu hình trước." });
+
+        if (string.IsNullOrWhiteSpace(config.WebhookSecretToken))
+        {
+            config.WebhookSecretToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+        }
+
+        var webhookUrl = $"{baseClean}/api/zalo/webhook";
+        var (ok, err) = await _zaloClient.SetWebhookAsync(config.BotToken, webhookUrl, config.WebhookSecretToken, ct);
+        if (!ok)
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Đăng ký Webhook với Zalo thất bại: {err}" });
+
+        config.EnablePolling = false;
+        await _db.SaveConfigAsync(config, ct);
+
+        return Ok(new
+        {
+            message = $"Đã đăng ký Webhook thành công tại {webhookUrl} và tự động tắt Long-Polling.",
+            webhookUrl,
+            pollingEnabled = false
+        });
+    }
+
+    [HttpPost("/api/bot/webhook/delete")]
+    public async Task<IActionResult> DeleteWebhook(CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        if (string.IsNullOrWhiteSpace(config.BotToken))
+            return BadRequest(new { message = "Chưa cấu hình Zalo Bot Token." });
+
+        var (ok, err) = await _zaloClient.DeleteWebhookAsync(config.BotToken, ct);
+        if (!ok)
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Xóa Webhook trên Zalo thất bại: {err}" });
+
+        config.EnablePolling = true;
+        await _db.SaveConfigAsync(config, ct);
+
+        return Ok(new
+        {
+            message = "Đã xóa Webhook trên Zalo và bật lại chế độ Long-Polling.",
+            pollingEnabled = true
+        });
+    }
+
+    [HttpPost("/api/bot/test-chat")]
+    public async Task<IActionResult> TestChat([FromBody] TestChatRequestDto dto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Question))
+            return BadRequest(new { message = "Vui lòng nhập câu hỏi cần test." });
+
+        var chatId = string.IsNullOrWhiteSpace(dto.ChatId) ? "WEB_ADMIN_TEST" : dto.ChatId.Trim();
+        var sender = string.IsNullOrWhiteSpace(dto.SenderName) ? "Cán bộ Test" : dto.SenderName.Trim();
+        var cleaned = ZaloMessageProcessorService.CleanIncomingText(dto.Question, _zaloClient.CachedBotName, dto.IsGroupChat);
+
+        var result = await _aiReply.GenerateReplyAsync(cleaned, chatId, sender, dto.IsGroupChat, ct, isWebTest: true);
+
+        await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+        {
+            MessageId = $"TEST_{Guid.NewGuid():N}",
+            ChatId = chatId,
+            ChatType = dto.IsGroupChat ? "GROUP_TEST" : "WEB_TEST",
+            SenderId = "ADMIN",
+            SenderName = sender,
+            Question = cleaned,
+            Reply = result.Reply,
+            MatchedSources = result.MatchedSources,
+            SentImages = result.Images.Select(i => i.Url).ToList(),
+            UsedAi = result.UsedAi,
+            AiProvider = result.AiProvider,
+            EscalatedToAdmin = result.NeedsAdminEscalation,
+            EscalationReason = result.EscalationReason,
+            CreatedAt = DateTime.UtcNow
+        }, cancellationToken: ct);
+
+        return Ok(result);
+    }
+
+    [HttpGet("/api/bot/logs")]
+    public async Task<IActionResult> GetLogs([FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        var logs = await _db.ChatLogs
+            .Find(_ => true)
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(safeLimit)
+            .ToListAsync(ct);
+
+        return Ok(logs);
+    }
+
+    [HttpPost("/api/bot/logs/clear")]
+    public async Task<IActionResult> ClearLogs(CancellationToken ct)
+    {
+        var result = await _db.ChatLogs.DeleteManyAsync(_ => true, ct);
+        return Ok(new { deleted = result.DeletedCount });
+    }
+
+    [HttpGet("/api/bot/private-chats")]
+    public async Task<IActionResult> GetPrivateChats(CancellationToken ct)
+    {
+        var logs = await _db.ChatLogs
+            .Find(x => x.ChatType == "PRIVATE" && x.ChatId != "" && !x.ChatId.StartsWith("TEST_"))
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(100)
+            .ToListAsync(ct);
+
+        var recent = logs
+            .GroupBy(x => x.ChatId)
+            .Select(g => g.First())
+            .Take(20)
+            .Select(x => new
+            {
+                chatId = x.ChatId,
+                senderName = x.SenderName,
+                lastMessageAt = x.CreatedAt
+            })
+            .ToList();
+
+        return Ok(recent);
+    }
+
+    [HttpPost("/api/bot/test-admin-notify")]
+    public async Task<IActionResult> TestAdminNotify([FromBody] BotConfigUpdateDto? dto, CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var targetChatId = !string.IsNullOrWhiteSpace(dto?.AdminZaloChatId)
+            ? dto.AdminZaloChatId.Trim()
+            : config.AdminZaloChatId;
+
+        if (string.IsNullOrWhiteSpace(targetChatId))
+            return BadRequest(new { message = "Chưa nhập mã Zalo Chat ID nhận chuyển tiếp. Anh hãy chat riêng với Bot HSCBCC chữ /myid rồi dán mã vào ô." });
+
+        if (string.IsNullOrWhiteSpace(config.BotToken))
+            return BadRequest(new { message = "Chưa cấu hình Zalo Bot Token." });
+
+        var testMsg = "✅ Kiểm tra kết nối nhận chuyển tiếp từ Bot HSCBCC thành công!\nCác câu hỏi nghiệp vụ chưa có trong tài liệu HDSD sẽ được tự động chuyển về Zalo này.";
+        var (ok, err) = await _zaloClient.SendMessageAsync(config.BotToken, targetChatId, testMsg, ct);
+
+        if (!ok)
+            return StatusCode(502, new { message = $"Gửi tin tới Zalo ({targetChatId}) thất bại: {err}" });
+
+        return Ok(new { message = $"Đã gửi tin nhắn kiểm tra tới Zalo Chat ID {targetChatId} thành công!" });
+    }
+
+    [HttpGet("/api/bot/groups")]
+    public async Task<IActionResult> GetGroups(CancellationToken ct)
+    {
+        var groupIdsFromLogs = await _db.ChatLogs
+            .Find(x => x.ChatType == "GROUP" && x.ChatId != "")
+            .Project(x => x.ChatId)
+            .ToListAsync(ct);
+
+        foreach (var gid in groupIdsFromLogs.Distinct())
+        {
+            await _db.EnsureGroupTrackedAsync(gid, detectedTitle: null, ct);
+        }
+
+        var groups = await _db.GroupAliases
+            .Find(_ => true)
+            .SortByDescending(x => x.UpdatedAt)
+            .ToListAsync(ct);
+
+        return Ok(groups);
+    }
+
+    [HttpPost("/api/bot/groups")]
+    public async Task<IActionResult> SaveGroupAlias([FromBody] GroupAliasUpdateDto dto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dto.GroupId))
+            return BadRequest(new { message = "Thiếu mã GroupId." });
+
+        await _db.UpsertGroupAliasAsync(dto.GroupId, dto.GroupName, ct);
+        return Ok(new { message = $"Đã lưu tên nhóm cho mã {dto.GroupId}." });
+    }
+
+    [HttpGet("/api/bot/tickets")]
+    public async Task<IActionResult> GetTickets([FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        var tickets = await _db.SupportTickets
+            .Find(_ => true)
+            .SortByDescending(x => x.CreatedAt)
+            .Limit(safeLimit)
+            .ToListAsync(ct);
+
+        var pendingCount = await _db.SupportTickets.CountDocumentsAsync(x => x.Status == "Pending", cancellationToken: ct);
+        return Ok(new { pendingCount, items = tickets });
+    }
+
+    [HttpPost("/api/bot/tickets/reply")]
+    public async Task<IActionResult> ReplyTicket([FromBody] ReplyTicketRequestDto dto, CancellationToken ct)
+    {
+        var (ok, message, ticket) = await _processor.ReplyToTicketAsync(dto.TicketCode, dto.ReplyText, dto.LearnToKb, ct);
+        if (!ok)
+            return BadRequest(new { message });
+
+        return Ok(new { message, ticket });
+    }
+
+    [HttpGet("/quick-reply/{code}")]
+    public IActionResult QuickReplyPage(string code)
+    {
+        var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+        var filePath = Path.Combine(webRoot, "quick-reply.html");
+        if (!System.IO.File.Exists(filePath))
+            return NotFound("quick-reply.html not found");
+
+        return PhysicalFile(filePath, "text/html; charset=utf-8");
+    }
+
+    [HttpGet("/api/quick-reply/{code}")]
+    public async Task<IActionResult> GetQuickReplyTicket(string code, [FromQuery] string? k, CancellationToken ct)
+    {
+        var cleanCode = (code ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        var ticket = await _db.SupportTickets.Find(x => x.TicketCode == cleanCode).FirstOrDefaultAsync(ct);
+
+        if (ticket is null ||
+            string.IsNullOrWhiteSpace(ticket.ReplyToken) ||
+            string.IsNullOrWhiteSpace(k) ||
+            !string.Equals(ticket.ReplyToken, k.Trim(), StringComparison.Ordinal))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "Liên kết không hợp lệ hoặc không có quyền truy cập phiếu này." });
+        }
+
+        var isGroup = ticket.TargetChatType.Equals("GROUP", StringComparison.OrdinalIgnoreCase);
+        var groupName = isGroup ? await _db.GetGroupNameAsync(ticket.TargetChatId, ct) : string.Empty;
+
+        return Ok(new
+        {
+            ticketCode = ticket.TicketCode,
+            senderName = ticket.SenderName,
+            senderId = ticket.SenderId,
+            targetChatType = ticket.TargetChatType,
+            targetChatId = ticket.TargetChatId,
+            groupName = !string.IsNullOrWhiteSpace(groupName) ? groupName : ticket.GroupName,
+            question = ticket.Question,
+            escalationReason = ticket.EscalationReason,
+            status = ticket.Status,
+            adminReply = ticket.AdminReply,
+            learnedToKb = ticket.LearnedToKb,
+            createdAt = ticket.CreatedAt,
+            repliedAt = ticket.RepliedAt
+        });
+    }
+
+    [HttpPost("/api/quick-reply/{code}")]
+    public async Task<IActionResult> SubmitQuickReply(string code, [FromBody] ReplyTicketRequestDto dto, CancellationToken ct)
+    {
+        var cleanCode = (code ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        var ticket = await _db.SupportTickets.Find(x => x.TicketCode == cleanCode).FirstOrDefaultAsync(ct);
+
+        if (ticket is null ||
+            string.IsNullOrWhiteSpace(ticket.ReplyToken) ||
+            string.IsNullOrWhiteSpace(dto.Token) ||
+            !string.Equals(ticket.ReplyToken, dto.Token.Trim(), StringComparison.Ordinal))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "Liên kết không hợp lệ hoặc đã hết hạn." });
+        }
+
+        if (string.Equals(ticket.Status, "Replied", StringComparison.OrdinalIgnoreCase))
+        {
+            return Conflict(new { message = $"Phiếu #{ticket.TicketCode} đã được trả lời trước đó.", ticket });
+        }
+
+        var (ok, message, updated) = await _processor.ReplyToTicketAsync(cleanCode, dto.ReplyText, dto.LearnToKb, ct);
+        if (!ok)
+            return BadRequest(new { message });
+
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        if (!string.IsNullOrWhiteSpace(config.AdminZaloChatId) && !string.IsNullOrWhiteSpace(config.BotToken))
+        {
+            await _zaloClient.SendMessageAsync(config.BotToken, config.AdminZaloChatId.Trim(), message, ct);
+        }
+
+        return Ok(new { message, ticket = updated });
+    }
+
+    /// <summary>
+    /// Webhook endpoint sẵn sàng khi triển khai lên server HTTPS cố định (dùng setWebhook của Zalo Bot).
+    /// </summary>
+    [HttpPost("/api/zalo/webhook")]
+    public async Task<IActionResult> ReceiveWebhook([FromBody] JsonElement body, CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(config.WebhookSecretToken))
+        {
+            var headerSecret = Request.Headers["X-Bot-Api-Secret-Token"].FirstOrDefault();
+            if (!string.Equals(headerSecret, config.WebhookSecretToken, StringComparison.Ordinal))
+            {
+                return Unauthorized(new { message = "Invalid X-Bot-Api-Secret-Token" });
+            }
+        }
+
+        var incoming = ZaloBotClient.ParseUpdateElement(body);
+        if (incoming is not null)
+        {
+            await _processor.ProcessIncomingAsync(incoming, ct);
+        }
+
+        return Ok(new { ok = true });
+    }
+
+    private int CountGuideImages()
+    {
+        var dir = Path.Combine(_env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot"), "guides");
+        if (!Directory.Exists(dir))
+            return 0;
+
+        return Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
+            .Count(f => f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string MaskSecret(string secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret))
+            return string.Empty;
+
+        var s = secret.Trim();
+        if (s.Length <= 10)
+            return new string('*', s.Length);
+
+        return $"{s[..6]}••••••••{s[^4..]}";
+    }
+}

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Trả Lời Nhanh Phiếu Hỗ Trợ HSCBCCVC</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --subtle: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0068ff;
+      --primary-hover: #0052cc;
+      --success-bg: #ecfdf5;
+      --success-text: #047857;
+      --danger-bg: #fef2f2;
+      --danger-text: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 560px;
+      margin: 12px auto 32px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .head h1 { margin: 0; font-size: 17px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(0,104,255,0.12);
+      color: var(--primary);
+    }
+    .badge-ok { background: var(--success-bg); color: var(--success-text); }
+    .badge-err { background: var(--danger-bg); color: var(--danger-text); }
+    .info-box {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13.5px;
+      margin-bottom: 14px;
+    }
+    .info-row { margin-bottom: 5px; }
+    .info-row:last-child { margin-bottom: 0; }
+    .q-box {
+      background: #eff6ff;
+      border-left: 4px solid var(--primary);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-top: 8px;
+      font-weight: 600;
+      white-space: pre-wrap;
+    }
+    label.field-lbl {
+      display: block;
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 6px;
+    }
+    textarea {
+      width: 100%;
+      min-height: 135px;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      font-family: inherit;
+      font-size: 14.5px;
+      resize: vertical;
+    }
+    textarea:focus {
+      outline: 2px solid rgba(0,104,255,0.2);
+      border-color: var(--primary);
+    }
+    .learn-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      margin: 12px 0 16px;
+      padding: 10px 12px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 13.3px;
+    }
+    .learn-box input { margin-top: 3px; width: 17px; height: 17px; flex-shrink: 0; }
+    .btn {
+      width: 100%;
+      padding: 13px 16px;
+      border: none;
+      border-radius: 11px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--primary-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .alert {
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13.8px;
+      font-weight: 600;
+      margin-top: 12px;
+    }
+    .alert-ok { background: var(--success-bg); color: var(--success-text); }
+    .alert-err { background: var(--danger-bg); color: var(--danger-text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <h1>📩 Trả lời nhanh HSCBCCVC</h1>
+      <span id="badgeCode" class="badge">Đang tải...</span>
+    </div>
+
+    <div id="loadingBox" style="color:var(--muted); font-size:14px;">Đang tải thông tin phiếu hỗ trợ...</div>
+    <div id="errBox" class="alert alert-err" style="display:none;"></div>
+
+    <div id="mainContent" style="display:none;">
+      <div class="info-box">
+        <div class="info-row">👤 <strong>Người hỏi:</strong> <span id="lblSender"></span></div>
+        <div class="info-row">🏢 <strong>Nguồn:</strong> <span id="lblGroup"></span></div>
+        <div class="info-row">🕒 <strong>Thời gian:</strong> <span id="lblTime"></span></div>
+        <div class="q-box" id="lblQuestion"></div>
+      </div>
+
+      <div id="alreadyRepliedBox" style="display:none;">
+        <div class="alert alert-ok">✅ Phiếu này đã được gửi phản hồi về Zalo!</div>
+        <div class="info-box" style="margin-top:10px;">
+          <strong>Nội dung đã trả lời:</strong>
+          <div id="lblOldReply" style="white-space:pre-wrap; margin-top:6px;"></div>
+        </div>
+      </div>
+
+      <div id="replyForm">
+        <label class="field-lbl" for="txtReply">💬 Nội dung phản hồi kỹ thuật (gửi thẳng về Zalo):</label>
+        <textarea id="txtReply" placeholder="Nhập hướng dẫn xử lý cho cán bộ... (Bot sẽ tự thêm lời chào lịch sự & trích dẫn câu hỏi gốc trong nhóm)"></textarea>
+
+        <label class="learn-box">
+          <input type="checkbox" id="chkLearn" checked />
+          <span><strong>🧠 Dạy Bot học luôn câu trả lời này cho lần sau</strong><br /><span style="color:var(--muted); font-size:12.5px;">Tự động lưu Q&amp;A vào Kho tài liệu HDSD để Bot tự giải đáp nếu có cán bộ khác hỏi lại.</span></span>
+        </label>
+
+        <button class="btn" id="btnSubmit">📤 Gửi phản hồi về Nhóm Zalo</button>
+        <div id="submitResult" style="display:none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const parts = window.location.pathname.split('/').filter(Boolean);
+    const code = (parts[parts.length - 1] || '').toUpperCase();
+    const token = new URLSearchParams(window.location.search).get('k') || '';
+
+    const $ = (id) => document.getElementById(id);
+
+    async function init() {
+      if (!code || !token) {
+        $('loadingBox').style.display = 'none';
+        $('errBox').textContent = 'Liên kết thiếu mã phiếu hoặc mã bảo mật.';
+        $('errBox').style.display = 'block';
+        $('badgeCode').textContent = 'Không hợp lệ';
+        $('badgeCode').className = 'badge badge-err';
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/quick-reply/${encodeURIComponent(code)}?k=${encodeURIComponent(token)}`);
+        const data = await res.json();
+        $('loadingBox').style.display = 'none';
+
+        if (!res.ok) {
+          $('errBox').textContent = data.message || 'Không thể mở phiếu hỗ trợ này.';
+          $('errBox').style.display = 'block';
+          $('badgeCode').textContent = 'Từ chối';
+          $('badgeCode').className = 'badge badge-err';
+          return;
+        }
+
+        $('mainContent').style.display = 'block';
+        $('badgeCode').textContent = `#${data.ticketCode}`;
+        $('lblSender').textContent = data.senderName || 'Cán bộ';
+        $('lblGroup').textContent = (data.targetChatType || '').toUpperCase() === 'GROUP'
+          ? (data.groupName ? `${data.groupName} (${data.targetChatId})` : data.targetChatId)
+          : 'Chat riêng 1-1';
+        $('lblTime').textContent = data.createdAt ? new Date(data.createdAt).toLocaleString('vi-VN', { hour12: false }) : '—';
+        $('lblQuestion').textContent = data.question || '';
+
+        if (data.status === 'Replied') {
+          $('badgeCode').className = 'badge badge-ok';
+          $('badgeCode').textContent = `#${data.ticketCode} · Đã trả lời`;
+          $('replyForm').style.display = 'none';
+          $('alreadyRepliedBox').style.display = 'block';
+          $('lblOldReply').textContent = data.adminReply || '';
+        }
+      } catch {
+        $('loadingBox').style.display = 'none';
+        $('errBox').textContent = 'Lỗi kết nối tới server Bot.';
+        $('errBox').style.display = 'block';
+      }
+    }
+
+    $('btnSubmit').addEventListener('click', async () => {
+      const replyText = $('txtReply').value.trim();
+      if (!replyText) {
+        alert('Anh vui lòng nhập nội dung phản hồi trước khi gửi.');
+        return;
+      }
+
+      $('btnSubmit').disabled = true;
+      $('btnSubmit').textContent = 'Đang gửi phản hồi...';
+
+      try {
+        const res = await fetch(`/api/quick-reply/${encodeURIComponent(code)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticketCode: code,
+            replyText,
+            learnToKb: $('chkLearn').checked,
+            token
+          })
+        });
+        const data = await res.json();
+        const box = $('submitResult');
+        box.style.display = 'block';
+
+        if (res.ok) {
+          box.className = 'alert alert-ok';
+          box.textContent = data.message || 'Đã gửi phản hồi thành công!';
+          $('badgeCode').className = 'badge badge-ok';
+          $('badgeCode').textContent = `#${code} · Đã trả lời`;
+          $('btnSubmit').textContent = '✅ Đã gửi xong';
+          $('txtReply').disabled = true;
+          $('chkLearn').disabled = true;
+        } else {
+          box.className = 'alert alert-err';
+          box.textContent = data.message || 'Gửi phản hồi thất bại.';
+          $('btnSubmit').disabled = false;
+          $('btnSubmit').textContent = '📤 Gửi phản hồi về Nhóm Zalo';
+        }
+      } catch {
+        const box = $('submitResult');
+        box.style.display = 'block';
+        box.className = 'alert alert-err';
+        box.textContent = 'Lỗi kết nối khi gửi phản hồi.';
+        $('btnSubmit').disabled = false;
+        $('btnSubmit').textContent = '📤 Gửi phản hồi về Nhóm Zalo';
+      }
+    });
+
+    init();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1193 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ZaloBotHSCB.Models;
+
+namespace ZaloBotHSCB.Services;
+
+public partial class AiReplyService
+{
+    private readonly BotMongoContext _db;
+    private readonly KnowledgeBaseService _kb;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<AiReplyService> _logger;
+
+    private static readonly ConcurrentDictionary<string, ChatHistoryState> ChatHistories = new();
+    private static readonly ConcurrentDictionary<string, CachedReplyEntry> ResponseCache = new();
+    private static readonly TimeSpan ResponseCacheTtl = TimeSpan.FromMinutes(15);
+
+    private static readonly HashSet<string> GreetingPhrases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "start", "help", "huong dan", "xin chao", "chao", "chao bot", "hello", "hi", "alo", "bot oi", "menu"
+    };
+
+    private static readonly string[] DomainKeywords =
+    [
+        "hscb", "hscbcc", "hscbccvc", "ho so", "can bo", "cong chuc", "vien chuc",
+        "dang nhap", "tai khoan", "mat khau", "mk", "reset", "khoa", "phan cap",
+        "don vi", "co quan", "ky so", "ky duyet", "phe duyet", "quoc gia", "dong bo",
+        "token", "safenet", "signature", "credentials", "chuyen cong tac", "ngung cong tac",
+        "bien dong", "tiep nhan", "khoi dang", "khoi phuc", "so yeu", "ly lich", "2c",
+        "hs02", "luong", "phu cap", "ngach", "dao tao", "khen thuong", "ky luat",
+        "tai san", "gia dinh", "nhan xet", "tep tin", "anh dai dien", "4x6",
+        "ho so thieu", "chua xac dinh", "khong xac dinh", "ngoai danh muc",
+        "phan mem", "he thong", "xuat", "109 truong", "bo noi vu", "ttcds"
+    ];
+
+    private static readonly string[] EscalationRequestPhrases =
+    [
+        "gap ky thuat", "chuyen ky thuat", "ho tro truc tiep", "lien he ky thuat",
+        "goi ky thuat", "gap admin", "chuyen admin", "can bo ky thuat", "ho tro vien"
+    ];
+
+    public AiReplyService(
+        BotMongoContext db,
+        KnowledgeBaseService kb,
+        IHttpClientFactory httpClientFactory,
+        ILogger<AiReplyService> logger)
+    {
+        _db = db;
+        _kb = kb;
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+    }
+
+    public async Task<AiReplyResultDto> GenerateReplyAsync(
+        string question,
+        string chatId,
+        string? senderName = null,
+        bool isGroupChat = false,
+        CancellationToken ct = default,
+        bool isWebTest = false)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var cleanQuestion = (question ?? string.Empty).Trim();
+        var normalized = DocumentParserService.NormalizeForSearch(cleanQuestion);
+
+        // Private 1-1 command: /myid -> returns user's Zalo ChatId for Admin escalation or Personal lock setup
+        if (!isGroupChat && normalized.Equals("myid", StringComparison.OrdinalIgnoreCase))
+        {
+            var myIdMsg = config.IsPersonalMode
+                ? $"🔑 Mã Zalo Chat ID của anh là: {chatId}\nDán mã này vào mục \"Khóa riêng tư — Chat ID được phép (AllowedChatIds)\" để khóa Bot cá nhân chỉ dành riêng cho anh."
+                : $"🔑 Mã Zalo Chat ID của anh/chị là: {chatId}\nAnh/chị vui lòng dán mã này vào mục \"Zalo nhận chuyển tiếp\" trên trang quản trị để nhận thông báo khi có câu hỏi cần hỗ trợ trực tiếp. Trân trọng!";
+
+            return new AiReplyResultDto
+            {
+                Reply = myIdMsg,
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "SystemCommand"
+            };
+        }
+
+        if (config.IsPersonalMode)
+        {
+            return await GeneratePersonalReplyAsync(config, cleanQuestion, normalized, chatId, ct);
+        }
+
+        if (string.IsNullOrWhiteSpace(cleanQuestion) || GreetingPhrases.Contains(normalized))
+        {
+            var topics = await _kb.GetTopTopicsAsync(5, ct);
+            var sb = new StringBuilder();
+            if (isGroupChat && !string.IsNullOrWhiteSpace(senderName))
+                sb.AppendLine($"Kính chào anh/chị {senderName},");
+
+            sb.Append(config.WelcomeMessage.Trim());
+            if (topics.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine();
+                sb.AppendLine("📋 Một số chủ đề hướng dẫn nghiệp vụ hiện có:");
+                foreach (var topic in topics)
+                    sb.AppendLine($"• {topic}");
+            }
+
+            return new AiReplyResultDto
+            {
+                Reply = sb.ToString().Trim(),
+                MatchedSources = [],
+                UsedAi = false,
+                AiProvider = "Greeting"
+            };
+        }
+
+        // Direct request for human technical support -> escalate immediately
+        if (IsDirectEscalationRequest(normalized))
+        {
+            var escReply = PersonalizeGroupGreeting(BotConfigModel.DefaultEscalationReply.Trim(), senderName, isGroupChat);
+
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(escReply, 1900),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                NeedsAdminEscalation = true,
+                EscalationReason = "Cán bộ yêu cầu hỗ trợ trực tiếp từ cán bộ kỹ thuật",
+                AiProvider = "Escalation (Yêu cầu gặp kỹ thuật)"
+            };
+        }
+
+        // Retrieve top matching knowledge base chunks
+        var hits = await _kb.SearchAsync(cleanQuestion, topK: 4, ct);
+
+        // Tier-1 ScopeGuard: block clearly out-of-scope requests before calling Gemini API (do NOT spam Admin)
+        if (!IsLikelyInDomain(normalized, hits))
+        {
+            var rawOutOfScope = string.IsNullOrWhiteSpace(config.FallbackMessage)
+                ? BotConfigModel.DefaultFallbackMessage.Trim()
+                : config.FallbackMessage.Trim();
+            var outOfScopeMsg = PersonalizeGroupGreeting(rawOutOfScope, senderName, isGroupChat);
+
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(outOfScopeMsg, 1900),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                NeedsAdminEscalation = false,
+                AiProvider = "ScopeGuard (Ngoài phạm vi)"
+            };
+        }
+
+        // In-domain HSCBCCVC question, but no HDSD section matched -> escalate cleanly to Admin Zalo
+        if (hits.Count == 0)
+        {
+            var escReply = PersonalizeGroupGreeting(BotConfigModel.DefaultEscalationReply.Trim(), senderName, isGroupChat);
+
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(escReply, 1900),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                NeedsAdminEscalation = true,
+                EscalationReason = "Câu hỏi nghiệp vụ chưa có trong tài liệu HDSD đã nạp",
+                AiProvider = "Escalation (Chưa có HDSD)"
+            };
+        }
+
+        var sources = hits
+            .Select(h => $"{h.Chunk.SectionTitle} ({h.Chunk.DocumentName})")
+            .Distinct()
+            .ToList();
+        var images = CollectBestImages(hits, maxImages: 2);
+        var canSendImages = images.Count > 0 && (isWebTest || (config.EnableSendPhotos &&
+            images.Any(img => ZaloMessageProcessorService.ResolvePublicImageUrl(img.Url, config.PublicBaseUrl) is not null)));
+
+        // Check 15-minute response cache for repeated HSCBCC questions (saves Gemini quota)
+        var cacheKey = $"{config.UpdatedAt.Ticks}|{(canSendImages ? 1 : 0)}|{normalized}";
+        if (TryGetCachedReply(cacheKey, out var cachedResult) && cachedResult is not null)
+        {
+            var cachedPersonalized = PersonalizeGroupGreeting(cachedResult.Reply, senderName, isGroupChat);
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(CompactZaloSpacing(cachedPersonalized), 1900),
+                MatchedSources = [.. cachedResult.MatchedSources],
+                Images = [.. cachedResult.Images],
+                UsedAi = cachedResult.UsedAi,
+                AiProvider = $"{cachedResult.AiProvider} · Cache",
+                NeedsAdminEscalation = false
+            };
+        }
+
+        var maskedQuestionForAi = MaskSensitivePii(cleanQuestion);
+
+        // Try configured Gemini model with automatic hot-fallback to gemini-2.5-flash-lite
+        if (!string.IsNullOrWhiteSpace(config.GeminiApiKey))
+        {
+            var (geminiOk, aiText, usedModel, usedFallback, errorDetail) =
+                await CallGeminiWithFallbackAsync(config, maskedQuestionForAi, chatId, hits, canSendImages, ct);
+
+            if (geminiOk && !string.IsNullOrWhiteSpace(aiText))
+            {
+                var hasEscTag = aiText.Contains("[CHUYEN_KY_THUAT]", StringComparison.OrdinalIgnoreCase);
+                var cleanedAiText = aiText.Replace("[CHUYEN_KY_THUAT]", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+                var formattedAi = FormatForZalo(cleanedAiText, senderName, isGroupChat);
+                var isRefusal = !hasEscTag && IsOutOfScopeOrRefusal(formattedAi);
+                var needsEscalation = hasEscTag || IsEscalationReply(formattedAi);
+
+                string finalReply;
+                if (needsEscalation)
+                {
+                    finalReply = PersonalizeGroupGreeting(BotConfigModel.DefaultEscalationReply.Trim(), senderName, isGroupChat);
+                }
+                else if (isRefusal)
+                {
+                    var fallbackMsg = string.IsNullOrWhiteSpace(config.FallbackMessage)
+                        ? BotConfigModel.DefaultFallbackMessage.Trim()
+                        : config.FallbackMessage.Trim();
+                    finalReply = PersonalizeGroupGreeting(fallbackMsg, senderName, isGroupChat);
+                }
+                else
+                {
+                    finalReply = formattedAi;
+                    AppendHistory(chatId, maskedQuestionForAi, finalReply);
+                }
+
+                var modelLabel = usedFallback ? $"{usedModel} · Dự phòng" : usedModel;
+                var aiProvider = needsEscalation
+                    ? $"Gemini ({modelLabel} · Chuyển kỹ thuật)"
+                    : (isRefusal
+                        ? $"Gemini ({modelLabel} · Ngoài phạm vi)"
+                        : $"Gemini ({modelLabel})");
+
+                var result = new AiReplyResultDto
+                {
+                    Reply = Truncate(CompactZaloSpacing(finalReply), 1900),
+                    MatchedSources = (isRefusal || needsEscalation) ? [] : sources,
+                    Images = (isRefusal || needsEscalation) ? [] : images,
+                    UsedAi = true,
+                    NeedsAdminEscalation = needsEscalation,
+                    EscalationReason = needsEscalation ? "Câu hỏi nghiệp vụ chưa có hướng dẫn chi tiết trong tài liệu HDSD" : null,
+                    AiProvider = aiProvider
+                };
+
+                if (!isRefusal && !needsEscalation)
+                {
+                    var cacheTemplate = new AiReplyResultDto
+                    {
+                        Reply = Truncate(CompactZaloSpacing(FormatForZalo(cleanedAiText, null, false)), 1900),
+                        MatchedSources = [.. sources],
+                        Images = [.. images],
+                        UsedAi = true,
+                        AiProvider = aiProvider
+                    };
+                    StoreCachedReply(cacheKey, cacheTemplate);
+                }
+
+                return result;
+            }
+
+            if (!string.IsNullOrWhiteSpace(errorDetail))
+            {
+                _logger.LogWarning("Cả model chính và model dự phòng Gemini đều thất bại ({Error}), tự động chuyển sang tra cứu HDSD trực tiếp (0 đồng).", errorDetail);
+                var fallback = BuildZeroCostReply(config, hits, images, canSendImages, senderName, isGroupChat, includeAiNotice: false);
+                return new AiReplyResultDto
+                {
+                    Reply = fallback,
+                    MatchedSources = sources,
+                    Images = images,
+                    UsedAi = false,
+                    AiProvider = "Fallback-0d (Gemini lỗi)",
+                    ErrorDetail = errorDetail
+                };
+            }
+        }
+
+        // Zero-cost fallback mode (no Gemini API key yet)
+        var zeroCostReply = BuildZeroCostReply(config, hits, images, canSendImages, senderName, isGroupChat, includeAiNotice: false);
+        AppendHistory(chatId, cleanQuestion, zeroCostReply);
+
+        return new AiReplyResultDto
+        {
+            Reply = zeroCostReply,
+            MatchedSources = sources,
+            Images = images,
+            UsedAi = false,
+            AiProvider = "Fallback-0d"
+        };
+    }
+
+    private static List<GuideImageDto> CollectBestImages(List<KbSearchHitDto> hits, int maxImages)
+    {
+        var result = new List<GuideImageDto>();
+        if (hits.Count == 0)
+            return result;
+
+        var topScore = hits[0].Score;
+        foreach (var hit in hits)
+        {
+            if (result.Count >= maxImages)
+                break;
+
+            // Only include images from the primary hit or strongly relevant secondary hit
+            if (hit != hits[0] && hit.Score < topScore * 0.78)
+                continue;
+
+            foreach (var img in hit.Chunk.Images ?? [])
+            {
+                if (result.Count >= maxImages)
+                    break;
+
+                if (!result.Any(x => string.Equals(x.Url, img.Url, StringComparison.OrdinalIgnoreCase)))
+                {
+                    result.Add(img);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, string? ErrorDetail)> CallGeminiWithFallbackAsync(
+        BotConfigModel config,
+        string question,
+        string chatId,
+        List<KbSearchHitDto> hits,
+        bool hasGuideImages,
+        CancellationToken ct)
+    {
+        var primaryModel = string.IsNullOrWhiteSpace(config.GeminiModel)
+            ? "gemini-2.5-flash"
+            : config.GeminiModel.Trim();
+        var fallbackModel = primaryModel.Equals("gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase)
+            ? "gemini-2.5-flash"
+            : "gemini-2.5-flash-lite";
+
+        var contextBuilder = new StringBuilder();
+        if (hits.Count == 0)
+        {
+            contextBuilder.AppendLine("(Không tìm thấy đoạn tài liệu HDSD nào khớp trực tiếp với câu hỏi này.)");
+        }
+        else
+        {
+            for (var i = 0; i < hits.Count; i++)
+            {
+                var c = hits[i].Chunk;
+                contextBuilder.AppendLine($"[Tài liệu {i + 1}: {c.DocumentName} — Mục: {c.SectionTitle}]");
+                contextBuilder.AppendLine(c.Content);
+                contextBuilder.AppendLine();
+            }
+        }
+
+        var contents = new List<object>();
+
+        // Include recent conversation turns for natural follow-up answers
+        foreach (var turn in GetRecentHistory(chatId))
+        {
+            contents.Add(new
+            {
+                role = "user",
+                parts = new[] { new { text = turn.User } }
+            });
+            contents.Add(new
+            {
+                role = "model",
+                parts = new[] { new { text = turn.Model } }
+            });
+        }
+
+        var imageNote = hasGuideImages
+            ? "\n(Lưu ý hệ thống: Có hình ảnh hướng dẫn thao tác gửi kèm bên dưới câu trả lời này.)"
+            : string.Empty;
+
+        var noContextReminder = hits.Count == 0
+            ? "\n(Lưu ý hệ thống: Không có mục tài liệu nào khớp trực tiếp. Nếu câu hỏi không thuộc nghiệp vụ phần mềm HSCBCCVC hoặc không đủ căn cứ trong tài liệu, hãy từ chối đúng theo chỉ dẫn hệ thống bằng văn phong hành chính.)"
+            : string.Empty;
+
+        var userPrompt =
+            $"""
+            TÀI LIỆU HƯỚNG DẪN SỬ DỤNG LIÊN QUAN:
+            {contextBuilder}
+
+            CÂU HỎI CỦA CÁN BỘ:
+            {question}{imageNote}{noContextReminder}
+            """;
+
+        contents.Add(new
+        {
+            role = "user",
+            parts = new[] { new { text = userPrompt } }
+        });
+
+        var payload = new
+        {
+            system_instruction = new
+            {
+                parts = new[]
+                {
+                    new { text = string.IsNullOrWhiteSpace(config.SystemPrompt) ? BotConfigModel.DefaultSystemPrompt : config.SystemPrompt }
+                }
+            },
+            contents,
+            generationConfig = new
+            {
+                temperature = 0.1,
+                maxOutputTokens = 1024
+            }
+        };
+
+        var primaryRes = await CallGeminiSingleModelAsync(config, primaryModel, payload, ct);
+        if (primaryRes.Ok && !string.IsNullOrWhiteSpace(primaryRes.Text))
+            return (true, primaryRes.Text, primaryModel, false, null);
+
+        var shouldRetryWithFallback = primaryRes.StatusCode == 0 ||
+                                      primaryRes.StatusCode == 404 ||
+                                      primaryRes.StatusCode == 429 ||
+                                      primaryRes.StatusCode >= 500 ||
+                                      string.IsNullOrWhiteSpace(primaryRes.Text);
+
+        if (!shouldRetryWithFallback)
+            return (false, string.Empty, primaryModel, false, primaryRes.Error);
+
+        _logger.LogWarning(
+            "Model chính {Primary} trả về HTTP {Code} ({Err}), tự động chuyển nóng sang model dự phòng {Fallback}...",
+            primaryModel,
+            primaryRes.StatusCode,
+            primaryRes.Error ?? "empty",
+            fallbackModel);
+
+        var fallbackRes = await CallGeminiSingleModelAsync(config, fallbackModel, payload, ct);
+        if (fallbackRes.Ok && !string.IsNullOrWhiteSpace(fallbackRes.Text))
+            return (true, fallbackRes.Text, fallbackModel, true, null);
+
+        var combinedError = $"{primaryModel}: {primaryRes.Error ?? "empty"} | {fallbackModel}: {fallbackRes.Error ?? "empty"}";
+        return (false, string.Empty, primaryModel, false, combinedError);
+    }
+
+    private async Task<(bool Ok, int StatusCode, string Text, string? Error)> CallGeminiSingleModelAsync(
+        BotConfigModel config,
+        string modelName,
+        object payload,
+        CancellationToken ct)
+    {
+        try
+        {
+            var endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(modelName)}:generateContent";
+            var client = _httpClientFactory.CreateClient("GeminiClient");
+            using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("x-goog-api-key", config.GeminiApiKey.Trim());
+
+            using var resp = await client.SendAsync(req, ct);
+            var respBody = await resp.Content.ReadAsStringAsync(ct);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, (int)resp.StatusCode, string.Empty, $"HTTP {(int)resp.StatusCode}: {Truncate(respBody, 220)}");
+            }
+
+            using var doc = JsonDocument.Parse(respBody);
+            if (doc.RootElement.TryGetProperty("candidates", out var candidates) &&
+                candidates.ValueKind == JsonValueKind.Array &&
+                candidates.GetArrayLength() > 0)
+            {
+                var first = candidates[0];
+                if (first.TryGetProperty("content", out var content) &&
+                    content.TryGetProperty("parts", out var parts) &&
+                    parts.ValueKind == JsonValueKind.Array)
+                {
+                    var sb = new StringBuilder();
+                    foreach (var part in parts.EnumerateArray())
+                    {
+                        if (part.TryGetProperty("thought", out var thoughtEl) && thoughtEl.ValueKind == JsonValueKind.True)
+                            continue;
+
+                        if (part.TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String)
+                        {
+                            sb.Append(textEl.GetString());
+                        }
+                    }
+                    return (true, (int)resp.StatusCode, sb.ToString().Trim(), null);
+                }
+            }
+
+            return (true, (int)resp.StatusCode, string.Empty, "Gemini không trả về candidates");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, 0, string.Empty, ex.Message);
+        }
+    }
+
+    private static bool IsDirectEscalationRequest(string normalizedQuestion)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedQuestion))
+            return false;
+
+        foreach (var phrase in EscalationRequestPhrases)
+        {
+            if (normalizedQuestion.Contains(phrase, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsLikelyInDomain(string normalizedQuestion, List<KbSearchHitDto> hits)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedQuestion))
+            return false;
+
+        foreach (var kw in DomainKeywords)
+        {
+            if (normalizedQuestion.Contains(kw, StringComparison.Ordinal))
+                return true;
+        }
+
+        // Only treat weak keyword-less queries as in-domain if KB match score is strongly confident
+        return hits.Count > 0 && hits[0].Score >= 7.5;
+    }
+
+    private static bool IsOutOfScopeOrRefusal(string reply)
+    {
+        var norm = DocumentParserService.NormalizeForSearch(reply);
+        return norm.Contains("chi ho tro giai dap cac noi dung lien quan", StringComparison.Ordinal) ||
+               norm.Contains("dat cau hoi trong pham vi phan mem", StringComparison.Ordinal);
+    }
+
+    private static bool IsEscalationReply(string reply)
+    {
+        var norm = DocumentParserService.NormalizeForSearch(reply);
+        return norm.Contains("chua co trong tai lieu huong dan tu dong", StringComparison.Ordinal) ||
+               norm.Contains("chuyen tiep cau hoi den can bo ky thuat", StringComparison.Ordinal);
+    }
+
+    private static string BuildZeroCostReply(
+        BotConfigModel config,
+        List<KbSearchHitDto> hits,
+        List<GuideImageDto> images,
+        bool canSendImages,
+        string? senderName,
+        bool isGroupChat,
+        bool includeAiNotice)
+    {
+        if (hits.Count == 0)
+        {
+            var fallback = BotConfigModel.DefaultEscalationReply.Trim();
+            return isGroupChat && !string.IsNullOrWhiteSpace(senderName)
+                ? $"Kính chào anh/chị {senderName},\n{fallback}"
+                : fallback;
+        }
+
+        var top = hits[0].Chunk;
+        var topicEmoji = PickTopicEmoji(top.SectionTitle);
+        var sb = new StringBuilder();
+        if (isGroupChat && !string.IsNullOrWhiteSpace(senderName))
+            sb.AppendLine($"Kính chào anh/chị {senderName}, dưới đây là hướng dẫn thao tác trên phần mềm HSCBCCVC:");
+
+        sb.AppendLine($"{topicEmoji} {top.SectionTitle}");
+        sb.AppendLine(BeautifyContentForZalo(top.Content));
+
+        if (hits.Count > 1 && hits[1].Score >= hits[0].Score * 0.72)
+        {
+            var second = hits[1].Chunk;
+            if (!string.Equals(second.SectionTitle, top.SectionTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                sb.AppendLine();
+                sb.AppendLine($"📎 Mục liên quan: {second.SectionTitle}");
+                sb.AppendLine(Truncate(BeautifyContentForZalo(second.Content), 380));
+            }
+        }
+
+        if (canSendImages && images.Count > 0)
+        {
+            sb.AppendLine();
+            sb.Append($"🖼️ Kèm theo {images.Count} hình ảnh minh họa thao tác bên dưới để anh/chị thuận tiện đối chiếu.");
+        }
+
+        sb.AppendLine();
+        sb.Append($"📄 Nguồn: {top.DocumentName}");
+
+        if (includeAiNotice)
+        {
+            sb.AppendLine();
+            sb.Append("(Trả lời trích xuất trực tiếp từ tài liệu HDSD)");
+        }
+
+        return Truncate(sb.ToString().Trim(), 1900);
+    }
+
+    private static string FormatForZalo(string text, string? senderName, bool isGroupChat)
+    {
+        var cleaned = BeautifyContentForZalo(text);
+        cleaned = MarkdownHeaderRegex().Replace(cleaned, "📌 ");
+        cleaned = cleaned.Trim();
+        cleaned = PersonalizeGroupGreeting(cleaned, senderName, isGroupChat);
+        cleaned = CompactZaloSpacing(cleaned);
+        return Truncate(cleaned, 1900);
+    }
+
+    private static string PersonalizeGroupGreeting(string message, string? senderName, bool isGroupChat)
+    {
+        if (!isGroupChat || string.IsNullOrWhiteSpace(senderName) || string.IsNullOrWhiteSpace(message))
+            return message;
+
+        const string prefix = "Kính chào anh/chị,";
+        if (message.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Kính chào anh/chị {senderName},{message[prefix.Length..]}";
+        }
+
+        if (!message.StartsWith("Kính chào", StringComparison.OrdinalIgnoreCase) &&
+            !message.StartsWith("Kính gửi", StringComparison.OrdinalIgnoreCase) &&
+            !message.StartsWith("Trân trọng", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Kính chào anh/chị {senderName},\n{message}";
+        }
+
+        return message;
+    }
+
+    private static string CompactZaloSpacing(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        var lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var compact = new List<string>(lines.Length);
+
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                if (compact.Count == 0 || compact[^1].Length == 0)
+                    continue;
+                if (compact[^1].StartsWith("Kính chào", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                compact.Add(string.Empty);
+                continue;
+            }
+
+            if ((trimmed.Equals("Trân trọng!", StringComparison.OrdinalIgnoreCase) ||
+                 trimmed.StartsWith("🖼️", StringComparison.Ordinal) ||
+                 trimmed.StartsWith("📄 Nguồn:", StringComparison.Ordinal)) &&
+                compact.Count > 0 && compact[^1].Length == 0)
+            {
+                compact.RemoveAt(compact.Count - 1);
+            }
+
+            compact.Add(trimmed);
+        }
+
+        while (compact.Count > 0 && compact[^1].Length == 0)
+            compact.RemoveAt(compact.Count - 1);
+
+        return string.Join("\n", compact);
+    }
+
+    private static string BeautifyContentForZalo(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        // Remove Markdown **bold**, *italic* and inline `code` ticks cleanly for Zalo mobile view
+        var text = MarkdownBoldRegex().Replace(raw, "$1");
+        text = MarkdownItalicRegex().Replace(text, "$1");
+        text = text.Replace("`", string.Empty);
+
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var formatted = new List<string>(lines.Length);
+
+        foreach (var line in lines)
+        {
+            var t = line.Trim();
+            if (string.IsNullOrEmpty(t))
+            {
+                if (formatted.Count > 0 && formatted[^1].Length > 0)
+                    formatted.Add(string.Empty);
+                continue;
+            }
+
+            // Highlight warnings, tips, conditions, results
+            t = Regex.Replace(t, @"^[-•*]?\s*(Lưu ý[^:]*:)", "⚠️ $1", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^[-•*]?\s*(Mẹo[^:]*:)", "💡 $1", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^[-•*]?\s*(Điều kiện[^:]*:)", "📋 $1", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^[-•*]?\s*(Kết quả[^:]*:|Tiêu chuẩn[^:]*:)", "✅ $1", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^[-•*]?\s*(Nguyên nhân[^:]*:)", "🔍 $1", RegexOptions.IgnoreCase);
+            t = Regex.Replace(t, @"^[-•*]?\s*(Cách khắc phục[^:]*:|Thao tác xử lý[^:]*:)", "🛠️ $1", RegexOptions.IgnoreCase);
+
+            // Convert "Bước 1:" .. "Bước 6:" into colorful numbered emojis
+            t = StepPrefixRegex().Replace(t, m =>
+            {
+                var num = m.Groups["num"].Value;
+                return $"{NumberToEmoji(num)} Bước {num}: ";
+            });
+
+            // Convert leading "- " to cleaner bullet "• "
+            if (t.StartsWith("- "))
+                t = "• " + t[2..];
+
+            formatted.Add(t);
+        }
+
+        return CompactZaloSpacing(string.Join("\n", formatted));
+    }
+
+    private static string PickTopicEmoji(string sectionTitle)
+    {
+        var norm = DocumentParserService.NormalizeForSearch(sectionTitle);
+        if (norm.Contains("mat khau") || norm.Contains("reset")) return "🔐";
+        if (norm.Contains("tai khoan") || norm.Contains("khoa")) return "👤";
+        if (norm.Contains("ky so") || norm.Contains("safenet") || norm.Contains("hop thoai")) return "✍️";
+        if (norm.Contains("ky duyet") || norm.Contains("quoc gia")) return "📤";
+        if (norm.Contains("loi") || norm.Contains("ho so thieu") || norm.Contains("khac phuc")) return "🛠️";
+        if (norm.Contains("chuyen cong tac") || norm.Contains("ngung cong tac") || norm.Contains("khoi phuc") || norm.Contains("bien dong")) return "🔄";
+        if (norm.Contains("xuat") || norm.Contains("so yeu ly lich") || norm.Contains("mau 2c")) return "📄";
+        if (norm.Contains("phan cap") || norm.Contains("don vi") || norm.Contains("them ho so")) return "🏢";
+        if (norm.Contains("luong") || norm.Contains("phu cap") || norm.Contains("tai san")) return "💰";
+        if (norm.Contains("dao tao") || norm.Contains("boi duong")) return "🎓";
+        return "📌";
+    }
+
+    private static string NumberToEmoji(string num) => num switch
+    {
+        "1" => "1️⃣",
+        "2" => "2️⃣",
+        "3" => "3️⃣",
+        "4" => "4️⃣",
+        "5" => "5️⃣",
+        "6" => "6️⃣",
+        "7" => "7️⃣",
+        "8" => "8️⃣",
+        "9" => "9️⃣",
+        _ => "🔹"
+    };
+
+    private static List<ChatTurn> GetRecentHistory(string chatId)
+    {
+        if (string.IsNullOrWhiteSpace(chatId))
+            return [];
+
+        if (!ChatHistories.TryGetValue(chatId, out var state))
+            return [];
+
+        if (DateTime.UtcNow - state.LastUpdated > TimeSpan.FromMinutes(30))
+        {
+            ChatHistories.TryRemove(chatId, out _);
+            return [];
+        }
+
+        lock (state.Sync)
+        {
+            return [.. state.Turns];
+        }
+    }
+
+    private static void AppendHistory(string chatId, string userText, string modelText, int maxTurns = 4)
+    {
+        if (string.IsNullOrWhiteSpace(chatId))
+            return;
+
+        var state = ChatHistories.GetOrAdd(chatId, _ => new ChatHistoryState());
+        lock (state.Sync)
+        {
+            state.Turns.Add(new ChatTurn(Truncate(userText, 500), Truncate(modelText, 800)));
+            while (state.Turns.Count > maxTurns)
+                state.Turns.RemoveAt(0);
+            state.LastUpdated = DateTime.UtcNow;
+        }
+    }
+
+    private async Task<AiReplyResultDto> GeneratePersonalReplyAsync(
+        BotConfigModel config,
+        string cleanQuestion,
+        string normalized,
+        string chatId,
+        CancellationToken ct)
+    {
+        if (normalized.Equals("clear", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("reset", StringComparison.OrdinalIgnoreCase))
+        {
+            ChatHistories.TryRemove(chatId, out _);
+            return new AiReplyResultDto
+            {
+                Reply = "🧹 Đã làm mới ngữ cảnh hội thoại. Anh muốn hỏi nội dung gì tiếp theo?",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "SystemCommand"
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(cleanQuestion) || GreetingPhrases.Contains(normalized))
+        {
+            var welcome = string.IsNullOrWhiteSpace(config.WelcomeMessage) ||
+                          string.Equals(config.WelcomeMessage.Trim(), BotConfigModel.DefaultWelcomeMessage.Trim(), StringComparison.Ordinal)
+                ? BotConfigModel.PersonalDefaultWelcomeMessage
+                : config.WelcomeMessage.Trim();
+
+            return new AiReplyResultDto
+            {
+                Reply = welcome,
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "Greeting"
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(config.GeminiApiKey))
+        {
+            return new AiReplyResultDto
+            {
+                Reply = "⚠️ Bot Cá nhân chưa được gắn Gemini API Key miễn phí. Anh vui lòng mở trang quản trị -> Cấu hình -> dán API Key từ Google AI Studio (aistudio.google.com/apikey) rồi bấm Lưu.",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "Personal (Chưa có Gemini Key)"
+            };
+        }
+
+        var kbHits = await _kb.SearchAsync(cleanQuestion, topK: 3, ct);
+        var strongHits = kbHits.Where(h => h.Score >= 8.0).ToList();
+
+        var (ok, aiText, usedModel, usedFallback, errorDetail) =
+            await CallGeminiPersonalWithFallbackAsync(config, cleanQuestion, chatId, strongHits, ct);
+
+        if (ok && !string.IsNullOrWhiteSpace(aiText))
+        {
+            var formatted = FormatPersonalReply(aiText);
+            AppendHistory(chatId, cleanQuestion, formatted, maxTurns: 6);
+            var modelLabel = usedFallback ? $"{usedModel} · Dự phòng" : usedModel;
+
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(formatted, 3800),
+                MatchedSources = strongHits.Select(h => $"{h.Chunk.SectionTitle} ({h.Chunk.DocumentName})").Distinct().ToList(),
+                Images = [],
+                UsedAi = true,
+                NeedsAdminEscalation = false,
+                AiProvider = $"Gemini ({modelLabel})"
+            };
+        }
+
+        return new AiReplyResultDto
+        {
+            Reply = "⚠️ Hiện các model Gemini miễn phí đang bận hoặc quá tải tạm thời. Anh vui lòng thử gửi lại sau ít giây nhé.",
+            MatchedSources = [],
+            Images = [],
+            UsedAi = false,
+            NeedsAdminEscalation = false,
+            AiProvider = "Personal (Gemini lỗi tạm thời)",
+            ErrorDetail = errorDetail
+        };
+    }
+
+    private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, string? ErrorDetail)> CallGeminiPersonalWithFallbackAsync(
+        BotConfigModel config,
+        string question,
+        string chatId,
+        List<KbSearchHitDto> relevantHits,
+        CancellationToken ct)
+    {
+        var primaryModel = string.IsNullOrWhiteSpace(config.GeminiModel)
+            ? "gemini-2.5-flash"
+            : config.GeminiModel.Trim();
+
+        var candidateModels = new List<string> { primaryModel };
+        if (!candidateModels.Contains("gemini-2.5-flash", StringComparer.OrdinalIgnoreCase))
+            candidateModels.Add("gemini-2.5-flash");
+        if (!candidateModels.Contains("gemini-2.5-flash-lite", StringComparer.OrdinalIgnoreCase))
+            candidateModels.Add("gemini-2.5-flash-lite");
+
+        var systemPrompt = string.IsNullOrWhiteSpace(config.SystemPrompt) ||
+                           string.Equals(config.SystemPrompt.Trim(), BotConfigModel.DefaultSystemPrompt.Trim(), StringComparison.Ordinal)
+            ? BotConfigModel.PersonalDefaultSystemPrompt
+            : config.SystemPrompt.Trim();
+
+        var contents = new List<object>();
+        foreach (var turn in GetRecentHistory(chatId))
+        {
+            contents.Add(new { role = "user", parts = new[] { new { text = turn.User } } });
+            contents.Add(new { role = "model", parts = new[] { new { text = turn.Model } } });
+        }
+
+        string userPrompt;
+        if (relevantHits.Count > 0)
+        {
+            var noteSb = new StringBuilder();
+            for (var i = 0; i < relevantHits.Count; i++)
+            {
+                var c = relevantHits[i].Chunk;
+                noteSb.AppendLine($"[Ghi chú {i + 1}: {c.DocumentName} — {c.SectionTitle}]");
+                noteSb.AppendLine(c.Content);
+                noteSb.AppendLine();
+            }
+
+            userPrompt =
+                $"""
+                GHI CHÚ CÁ NHÂN LIÊN QUAN (NẾU CẦN THAM KHẢO):
+                {noteSb}
+                CÂU HỎI:
+                {question}
+                """;
+        }
+        else
+        {
+            userPrompt = question;
+        }
+
+        contents.Add(new { role = "user", parts = new[] { new { text = userPrompt } } });
+
+        var payload = new
+        {
+            system_instruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents,
+            generationConfig = new
+            {
+                temperature = 0.6,
+                maxOutputTokens = 2500
+            }
+        };
+
+        var errors = new List<string>();
+        for (var i = 0; i < candidateModels.Count; i++)
+        {
+            var model = candidateModels[i];
+            var res = await CallGeminiSingleModelAsync(config, model, payload, ct);
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.Text))
+            {
+                return (true, res.Text, model, i > 0, null);
+            }
+
+            errors.Add($"{model}: {res.Error ?? "empty"}");
+            var canFallback = res.StatusCode == 0 ||
+                              res.StatusCode == 404 ||
+                              res.StatusCode == 429 ||
+                              res.StatusCode >= 500 ||
+                              string.IsNullOrWhiteSpace(res.Text);
+
+            if (!canFallback)
+                break;
+
+            if (i < candidateModels.Count - 1)
+            {
+                _logger.LogWarning(
+                    "Personal Bot model {Current} lỗi HTTP {Code}, chuyển sang model dự phòng {Next}...",
+                    model,
+                    res.StatusCode,
+                    candidateModels[i + 1]);
+            }
+        }
+
+        return (false, string.Empty, primaryModel, false, string.Join(" | ", errors));
+    }
+
+    public async Task<(bool Ok, List<GeminiModelInfoDto> Models, string? Error)> ListAvailableGeminiModelsAsync(
+        string apiKey,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return (false, [], "Chưa có Gemini API Key.");
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("GeminiClient");
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100");
+            req.Headers.Add("x-goog-api-key", apiKey.Trim());
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, [], $"HTTP {(int)resp.StatusCode}: {Truncate(body, 220)}");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var list = new List<GeminiModelInfoDto>();
+            if (doc.RootElement.TryGetProperty("models", out var modelsEl) && modelsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in modelsEl.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
+                        continue;
+
+                    var rawName = nameEl.GetString() ?? string.Empty;
+                    var id = rawName.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+                        ? rawName["models/".Length..]
+                        : rawName;
+
+                    if (!id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("aqa", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("imagen", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("veo", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("tts", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("audio", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("robotics", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("computer-use", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("deep-research", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var supportsGenerate = false;
+                    if (item.TryGetProperty("supportedGenerationMethods", out var methodsEl) && methodsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var m in methodsEl.EnumerateArray())
+                        {
+                            if (m.ValueKind == JsonValueKind.String &&
+                                string.Equals(m.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                            {
+                                supportsGenerate = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!supportsGenerate)
+                        continue;
+
+                    var displayName = item.TryGetProperty("displayName", out var dnEl) && dnEl.ValueKind == JsonValueKind.String
+                        ? dnEl.GetString() ?? id
+                        : id;
+                    var description = item.TryGetProperty("description", out var descEl) && descEl.ValueKind == JsonValueKind.String
+                        ? Truncate(descEl.GetString() ?? string.Empty, 120)
+                        : string.Empty;
+
+                    list.Add(new GeminiModelInfoDto
+                    {
+                        Id = id,
+                        DisplayName = displayName,
+                        Description = description
+                    });
+                }
+            }
+
+            var sorted = list
+                .GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(m => GetModelSortPriority(m.Id))
+                .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return (true, sorted, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, [], ex.Message);
+        }
+    }
+
+    private static int GetModelSortPriority(string modelId)
+    {
+        if (modelId.Equals("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (modelId.Equals("gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (modelId.Contains("flash", StringComparison.OrdinalIgnoreCase)) return 2;
+        return 3;
+    }
+
+    private static string FormatPersonalReply(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        var text = MarkdownBoldRegex().Replace(raw, "$1");
+        text = MarkdownItalicRegex().Replace(text, "$1");
+        text = MarkdownHeaderRegex().Replace(text, "📌 ");
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+
+        var lines = text.Split('\n');
+        var formatted = new List<string>(lines.Length);
+        foreach (var line in lines)
+        {
+            var t = line.TrimEnd();
+            if (string.IsNullOrWhiteSpace(t))
+            {
+                if (formatted.Count > 0 && formatted[^1].Length > 0)
+                    formatted.Add(string.Empty);
+                continue;
+            }
+
+            if (t.StartsWith("- "))
+                t = "• " + t[2..];
+
+            formatted.Add(t);
+        }
+
+        while (formatted.Count > 0 && formatted[^1].Length == 0)
+            formatted.RemoveAt(formatted.Count - 1);
+
+        return string.Join("\n", formatted);
+    }
+
+    public static string MaskSensitivePii(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return input ?? string.Empty;
+
+        var masked = PasswordPhraseRegex().Replace(input, "$1: [MAT_KHAU_DA_AN]");
+        masked = CccdRegex().Replace(masked, "[CCCD_DA_AN]");
+        masked = VnPhoneRegex().Replace(masked, "[SDT_DA_AN]");
+        masked = EmailRegex().Replace(masked, "[EMAIL_DA_AN]");
+        return masked;
+    }
+
+    private static bool TryGetCachedReply(string key, out AiReplyResultDto? result)
+    {
+        if (ResponseCache.TryGetValue(key, out var entry))
+        {
+            if (entry.ExpiresAtUtc > DateTime.UtcNow)
+            {
+                result = entry.Result;
+                return true;
+            }
+            ResponseCache.TryRemove(key, out _);
+        }
+
+        result = null;
+        return false;
+    }
+
+    private static void StoreCachedReply(string key, AiReplyResultDto result)
+    {
+        if (ResponseCache.Count > 200)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var kv in ResponseCache)
+            {
+                if (kv.Value.ExpiresAtUtc <= now)
+                    ResponseCache.TryRemove(kv.Key, out _);
+            }
+        }
+
+        ResponseCache[key] = new CachedReplyEntry(result, DateTime.UtcNow.Add(ResponseCacheTtl));
+    }
+
+    private static string Truncate(string input, int maxLen)
+    {
+        if (string.IsNullOrEmpty(input) || input.Length <= maxLen)
+            return input;
+        return input[..(maxLen - 3)].TrimEnd() + "...";
+    }
+
+    private sealed class ChatHistoryState
+    {
+        public object Sync { get; } = new();
+        public List<ChatTurn> Turns { get; } = [];
+        public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
+    }
+
+    private sealed record ChatTurn(string User, string Model);
+
+    private sealed record CachedReplyEntry(AiReplyResultDto Result, DateTime ExpiresAtUtc);
+
+    [GeneratedRegex(@"^[-•*]?\s*Bước\s+(?<num>\d+)\s*:\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex StepPrefixRegex();
+
+    [GeneratedRegex(@"\*\*(.+?)\*\*")]
+    private static partial Regex MarkdownBoldRegex();
+
+    [GeneratedRegex(@"\*([^*\r\n]+)\*")]
+    private static partial Regex MarkdownItalicRegex();
+
+    [GeneratedRegex(@"^#{1,4}\s+", RegexOptions.Multiline)]
+    private static partial Regex MarkdownHeaderRegex();
+
+    [GeneratedRegex(@"\b0\d{11}\b")]
+    private static partial Regex CccdRegex();
+
+    [GeneratedRegex(@"(?<!\d)(?:\+84|0)(?:3|5|7|8|9)\d{8}(?!\d)")]
+    private static partial Regex VnPhoneRegex();
+
+    [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
+    private static partial Regex EmailRegex();
+
+    [GeneratedRegex(@"\b(mật\s*khẩu|mat\s*khau|password|pass|mk)\s*[:=]?\s*(\S+)", RegexOptions.IgnoreCase)]
+    private static partial Regex PasswordPhraseRegex();
+}

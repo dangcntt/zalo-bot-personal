@@ -1,0 +1,36 @@
+namespace ZaloBotHSCB.Models;
+
+public class BotConfigUpdateDto
+{
+    public string? BotToken { get; set; }
+
+    public string? GeminiApiKey { get; set; }
+
+    public bool ClearGeminiApiKey { get; set; }
+
+    public string? GeminiModel { get; set; }
+
+    public string? SystemPrompt { get; set; }
+
+    public string? WelcomeMessage { get; set; }
+
+    public string? FallbackMessage { get; set; }
+
+    public bool? EnablePolling { get; set; }
+
+    public string? WebhookSecretToken { get; set; }
+
+    public string? PublicBaseUrl { get; set; }
+
+    public bool? EnableSendPhotos { get; set; }
+
+    public string? AdminZaloChatId { get; set; }
+
+    public bool? EnableAdminEscalation { get; set; }
+
+    public string? BotMode { get; set; }
+
+    public string? AllowedChatIds { get; set; }
+
+    public bool? AutoQuotaSaver { get; set; }
+}

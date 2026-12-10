@@ -1,0 +1,394 @@
+using MongoDB.Driver;
+using ZaloBotHSCB.Models;
+
+namespace ZaloBotHSCB.Services;
+
+public class BotMongoContext
+{
+    private readonly IMongoDatabase _database;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<BotMongoContext> _logger;
+
+    public IMongoCollection<BotConfigModel> BotConfigs { get; }
+    public IMongoCollection<KbDocumentModel> KbDocuments { get; }
+    public IMongoCollection<KbChunkModel> KbChunks { get; }
+    public IMongoCollection<ChatLogModel> ChatLogs { get; }
+    public IMongoCollection<GroupAliasModel> GroupAliases { get; }
+    public IMongoCollection<SupportTicketModel> SupportTickets { get; }
+    public IMongoCollection<MonthlyQuotaModel> MonthlyQuotas { get; }
+
+    public BotMongoContext(IConfiguration configuration, ILogger<BotMongoContext> logger)
+    {
+        _configuration = configuration;
+        _logger = logger;
+
+        var connStr = configuration["MongoDbConfig:ConnectionString"] ?? "mongodb://localhost:27017";
+        var dbName = configuration["MongoDbConfig:DatabaseName"] ?? "ZaloBotHSCBDb";
+
+        var client = new MongoClient(connStr);
+        _database = client.GetDatabase(dbName);
+
+        BotConfigs = _database.GetCollection<BotConfigModel>("BOT_CONFIG");
+        KbDocuments = _database.GetCollection<KbDocumentModel>("KB_DOCUMENTS");
+        KbChunks = _database.GetCollection<KbChunkModel>("KB_CHUNKS");
+        ChatLogs = _database.GetCollection<ChatLogModel>("ZALO_CHAT_LOGS");
+        GroupAliases = _database.GetCollection<GroupAliasModel>("ZALO_GROUP_ALIASES");
+        SupportTickets = _database.GetCollection<SupportTicketModel>("ZALO_SUPPORT_TICKETS");
+        MonthlyQuotas = _database.GetCollection<MonthlyQuotaModel>("ZALO_MONTHLY_QUOTA");
+
+        EnsureIndexes();
+    }
+
+    private void EnsureIndexes()
+    {
+        try
+        {
+            KbChunks.Indexes.CreateOne(
+                new CreateIndexModel<KbChunkModel>(
+                    Builders<KbChunkModel>.IndexKeys.Ascending(x => x.DocumentId)));
+
+            ChatLogs.Indexes.CreateOne(
+                new CreateIndexModel<ChatLogModel>(
+                    Builders<ChatLogModel>.IndexKeys.Descending(x => x.CreatedAt)));
+
+            ChatLogs.Indexes.CreateOne(
+                new CreateIndexModel<ChatLogModel>(
+                    Builders<ChatLogModel>.IndexKeys.Ascending(x => x.MessageId)));
+
+            SupportTickets.Indexes.CreateOne(
+                new CreateIndexModel<SupportTicketModel>(
+                    Builders<SupportTicketModel>.IndexKeys.Ascending(x => x.TicketCode)));
+
+            SupportTickets.Indexes.CreateOne(
+                new CreateIndexModel<SupportTicketModel>(
+                    Builders<SupportTicketModel>.IndexKeys.Descending(x => x.CreatedAt)));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Không thể tạo index MongoDB (kiểm tra MongoDB đang chạy ở localhost:27017).");
+        }
+    }
+
+    public async Task<BotConfigModel> GetOrSeedConfigAsync(CancellationToken ct = default)
+    {
+        var existing = await BotConfigs
+            .Find(x => x.Id == BotConfigModel.DefaultId)
+            .FirstOrDefaultAsync(ct);
+
+        var envBotToken = _configuration["ZaloBot:BotToken"]?.Trim() ?? string.Empty;
+        var envGeminiKey = _configuration["ZaloBot:GeminiApiKey"]?.Trim() ?? string.Empty;
+        var envGeminiModel = _configuration["ZaloBot:GeminiModel"]?.Trim();
+        var envWebhookSecret = _configuration["ZaloBot:WebhookSecretToken"]?.Trim() ?? string.Empty;
+        var envEnablePolling = _configuration.GetValue<bool?>("ZaloBot:EnablePolling") ?? true;
+        var envPublicBaseUrl = _configuration["ZaloBot:PublicBaseUrl"]?.Trim() ?? string.Empty;
+        var envAdminChatId = _configuration["ZaloBot:AdminZaloChatId"]?.Trim() ?? string.Empty;
+        var rawBotMode = _configuration["ZaloBot:BotMode"]?.Trim();
+        var envBotMode = string.Equals(rawBotMode, BotConfigModel.ModePersonal, StringComparison.OrdinalIgnoreCase)
+            ? BotConfigModel.ModePersonal
+            : BotConfigModel.ModeHscbcc;
+        var envAllowedChatIds = _configuration["ZaloBot:AllowedChatIds"]?.Trim() ?? string.Empty;
+        var envAutoQuotaSaver = _configuration.GetValue<bool?>("ZaloBot:AutoQuotaSaver") ?? true;
+        var envEnableSendPhotos = _configuration.GetValue<bool?>("ZaloBot:EnableSendPhotos");
+        var envEnableAdminEscalation = _configuration.GetValue<bool?>("ZaloBot:EnableAdminEscalation");
+
+        if (existing is not null)
+        {
+            // Sync initial token/key from appsettings.Development.json or Cloud env vars if DB field is still empty
+            var changed = false;
+            if (string.IsNullOrWhiteSpace(existing.BotToken) && !string.IsNullOrWhiteSpace(envBotToken))
+            {
+                existing.BotToken = envBotToken;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.GeminiApiKey) && !string.IsNullOrWhiteSpace(envGeminiKey))
+            {
+                existing.GeminiApiKey = envGeminiKey;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.GeminiModel))
+            {
+                existing.GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.PublicBaseUrl) && !string.IsNullOrWhiteSpace(envPublicBaseUrl))
+            {
+                existing.PublicBaseUrl = envPublicBaseUrl;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.AdminZaloChatId) && !string.IsNullOrWhiteSpace(envAdminChatId))
+            {
+                existing.AdminZaloChatId = envAdminChatId;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.WebhookSecretToken) && !string.IsNullOrWhiteSpace(envWebhookSecret))
+            {
+                existing.WebhookSecretToken = envWebhookSecret;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.AllowedChatIds) && !string.IsNullOrWhiteSpace(envAllowedChatIds))
+            {
+                existing.AllowedChatIds = envAllowedChatIds;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.BotMode))
+            {
+                existing.BotMode = envBotMode;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                existing.UpdatedAt = DateTime.UtcNow;
+                await BotConfigs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+            }
+
+            return existing;
+        }
+
+        var isPersonal = string.Equals(envBotMode, BotConfigModel.ModePersonal, StringComparison.OrdinalIgnoreCase);
+        var seeded = new BotConfigModel
+        {
+            Id = BotConfigModel.DefaultId,
+            BotMode = envBotMode,
+            AllowedChatIds = envAllowedChatIds,
+            AutoQuotaSaver = envAutoQuotaSaver,
+            BotToken = envBotToken,
+            GeminiApiKey = envGeminiKey,
+            GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel,
+            EnablePolling = envEnablePolling,
+            WebhookSecretToken = envWebhookSecret,
+            PublicBaseUrl = envPublicBaseUrl,
+            AdminZaloChatId = envAdminChatId,
+            SystemPrompt = isPersonal ? BotConfigModel.PersonalDefaultSystemPrompt : BotConfigModel.DefaultSystemPrompt,
+            WelcomeMessage = isPersonal ? BotConfigModel.PersonalDefaultWelcomeMessage : BotConfigModel.DefaultWelcomeMessage,
+            FallbackMessage = isPersonal
+                ? "Xin lỗi, hiện chưa nhận được phản hồi từ AI. Vui lòng thử lại sau."
+                : BotConfigModel.DefaultFallbackMessage,
+            EnableSendPhotos = envEnableSendPhotos ?? !isPersonal,
+            EnableAdminEscalation = envEnableAdminEscalation ?? !isPersonal,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        await BotConfigs.ReplaceOneAsync(
+            x => x.Id == seeded.Id,
+            seeded,
+            new ReplaceOptions { IsUpsert = true },
+            ct);
+
+        return seeded;
+    }
+
+    public async Task SaveConfigAsync(BotConfigModel config, CancellationToken ct = default)
+    {
+        config.Id = BotConfigModel.DefaultId;
+        config.UpdatedAt = DateTime.UtcNow;
+        await BotConfigs.ReplaceOneAsync(
+            x => x.Id == config.Id,
+            config,
+            new ReplaceOptions { IsUpsert = true },
+            ct);
+    }
+
+    public async Task<string> GetGroupNameAsync(string groupId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+            return string.Empty;
+
+        var alias = await GroupAliases
+            .Find(x => x.GroupId == groupId.Trim())
+            .FirstOrDefaultAsync(ct);
+
+        return alias?.GroupName?.Trim() ?? string.Empty;
+    }
+
+    public async Task EnsureGroupTrackedAsync(string groupId, string? detectedTitle = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+            return;
+
+        var trimmedId = groupId.Trim();
+        var cleanTitle = detectedTitle?.Trim() ?? string.Empty;
+        var existing = await GroupAliases.Find(x => x.GroupId == trimmedId).FirstOrDefaultAsync(ct);
+        if (existing is null)
+        {
+            await GroupAliases.ReplaceOneAsync(
+                x => x.GroupId == trimmedId,
+                new GroupAliasModel
+                {
+                    GroupId = trimmedId,
+                    GroupName = cleanTitle,
+                    UpdatedAt = DateTime.UtcNow
+                },
+                new ReplaceOptions { IsUpsert = true },
+                ct);
+        }
+        else if (string.IsNullOrWhiteSpace(existing.GroupName) && !string.IsNullOrWhiteSpace(cleanTitle))
+        {
+            existing.GroupName = cleanTitle;
+            existing.UpdatedAt = DateTime.UtcNow;
+            await GroupAliases.ReplaceOneAsync(x => x.GroupId == trimmedId, existing, cancellationToken: ct);
+        }
+    }
+
+    public async Task UpsertGroupAliasAsync(string groupId, string groupName, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+            return;
+
+        var trimmedId = groupId.Trim();
+        await GroupAliases.ReplaceOneAsync(
+            x => x.GroupId == trimmedId,
+            new GroupAliasModel
+            {
+                GroupId = trimmedId,
+                GroupName = groupName?.Trim() ?? string.Empty,
+                UpdatedAt = DateTime.UtcNow
+            },
+            new ReplaceOptions { IsUpsert = true },
+            ct);
+    }
+
+    public static string GetCurrentVnMonthKey() => DateTime.UtcNow.AddHours(7).ToString("yyyy-MM");
+
+    public async Task<MonthlyQuotaModel> GetOrInitMonthlyQuotaAsync(CancellationToken ct = default)
+    {
+        var monthKey = GetCurrentVnMonthKey();
+        var existing = await MonthlyQuotas
+            .Find(x => x.MonthKey == monthKey)
+            .FirstOrDefaultAsync(ct);
+
+        if (existing is not null)
+            return existing;
+
+        var vnNow = DateTime.UtcNow.AddHours(7);
+        var utcMonthStart = DateTime.SpecifyKind(
+            new DateTime(vnNow.Year, vnNow.Month, 1, 0, 0, 0, DateTimeKind.Unspecified).AddHours(-7),
+            DateTimeKind.Utc);
+
+        var logs = await ChatLogs
+            .Find(x => x.CreatedAt >= utcMonthStart)
+            .ToListAsync(ct);
+
+        var photosSent = logs.Sum(l => l.SentImages.Count);
+        var messagesSent = logs.Count + photosSent + logs.Count(l => l.EscalatedToAdmin);
+        var userIds = logs
+            .Where(l => !string.IsNullOrWhiteSpace(l.SenderId))
+            .Select(l => l.SenderId.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var groupIds = logs
+            .Where(l => l.ChatType.Equals("GROUP", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(l.ChatId))
+            .Select(l => l.ChatId.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var insertUpdate = Builders<MonthlyQuotaModel>.Update
+            .SetOnInsert(x => x.MonthKey, monthKey)
+            .SetOnInsert(x => x.MessagesSent, messagesSent)
+            .SetOnInsert(x => x.PhotosSent, photosSent)
+            .SetOnInsert(x => x.UniqueUserIds, userIds)
+            .SetOnInsert(x => x.UniqueGroupIds, groupIds)
+            .SetOnInsert(x => x.Warned80, false)
+            .SetOnInsert(x => x.Warned95, false)
+            .SetOnInsert(x => x.UpdatedAt, DateTime.UtcNow);
+
+        await MonthlyQuotas.UpdateOneAsync(
+            x => x.MonthKey == monthKey,
+            insertUpdate,
+            new UpdateOptions { IsUpsert = true },
+            ct);
+
+        return await MonthlyQuotas.Find(x => x.MonthKey == monthKey).FirstOrDefaultAsync(ct)
+               ?? new MonthlyQuotaModel
+               {
+                   MonthKey = monthKey,
+                   MessagesSent = messagesSent,
+                   PhotosSent = photosSent,
+                   UniqueUserIds = userIds,
+                   UniqueGroupIds = groupIds
+               };
+    }
+
+    public async Task RecordOutboundSendAsync(int messageParts = 1, int photos = 0, CancellationToken ct = default)
+    {
+        if (messageParts <= 0 && photos <= 0)
+            return;
+
+        var quota = await GetOrInitMonthlyQuotaAsync(ct);
+        var update = Builders<MonthlyQuotaModel>.Update
+            .Inc(x => x.MessagesSent, messageParts + photos)
+            .Inc(x => x.PhotosSent, photos)
+            .Set(x => x.UpdatedAt, DateTime.UtcNow);
+
+        await MonthlyQuotas.UpdateOneAsync(x => x.MonthKey == quota.MonthKey, update, cancellationToken: ct);
+    }
+
+    public async Task RecordInboundParticipantAsync(string? senderId, string? groupId, CancellationToken ct = default)
+    {
+        var cleanSender = senderId?.Trim();
+        var cleanGroup = groupId?.Trim();
+        if (string.IsNullOrEmpty(cleanSender) && string.IsNullOrEmpty(cleanGroup))
+            return;
+
+        var quota = await GetOrInitMonthlyQuotaAsync(ct);
+        var updates = new List<UpdateDefinition<MonthlyQuotaModel>>
+        {
+            Builders<MonthlyQuotaModel>.Update.Set(x => x.UpdatedAt, DateTime.UtcNow)
+        };
+
+        if (!string.IsNullOrEmpty(cleanSender))
+            updates.Add(Builders<MonthlyQuotaModel>.Update.AddToSet(x => x.UniqueUserIds, cleanSender));
+
+        if (!string.IsNullOrEmpty(cleanGroup))
+            updates.Add(Builders<MonthlyQuotaModel>.Update.AddToSet(x => x.UniqueGroupIds, cleanGroup));
+
+        await MonthlyQuotas.UpdateOneAsync(
+            x => x.MonthKey == quota.MonthKey,
+            Builders<MonthlyQuotaModel>.Update.Combine(updates),
+            cancellationToken: ct);
+    }
+
+    public async Task<int?> ClaimQuotaWarningThresholdAsync(CancellationToken ct = default)
+    {
+        var quota = await GetOrInitMonthlyQuotaAsync(ct);
+        var threshold95 = (int)(MonthlyQuotaModel.BasicMessageLimit * 0.95);
+        var threshold80 = (int)(MonthlyQuotaModel.BasicMessageLimit * 0.80);
+
+        if (quota.MessagesSent >= threshold95 && !quota.Warned95)
+        {
+            var claimed = await MonthlyQuotas.FindOneAndUpdateAsync<MonthlyQuotaModel>(
+                x => x.MonthKey == quota.MonthKey && !x.Warned95,
+                Builders<MonthlyQuotaModel>.Update
+                    .Set(x => x.Warned95, true)
+                    .Set(x => x.Warned80, true)
+                    .Set(x => x.UpdatedAt, DateTime.UtcNow),
+                cancellationToken: ct);
+            if (claimed is not null)
+                return 95;
+        }
+        else if (quota.MessagesSent >= threshold80 && !quota.Warned80)
+        {
+            var claimed = await MonthlyQuotas.FindOneAndUpdateAsync<MonthlyQuotaModel>(
+                x => x.MonthKey == quota.MonthKey && !x.Warned80,
+                Builders<MonthlyQuotaModel>.Update
+                    .Set(x => x.Warned80, true)
+                    .Set(x => x.UpdatedAt, DateTime.UtcNow),
+                cancellationToken: ct);
+            if (claimed is not null)
+                return 80;
+        }
+
+        return null;
+    }
+
+    public async Task<string> GenerateNextTicketCodeAsync(CancellationToken ct = default)
+    {
+        var count = await SupportTickets.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var nextNum = count + 101;
+        while (await SupportTickets.Find(x => x.TicketCode == $"T{nextNum}").AnyAsync(ct))
+        {
+            nextNum++;
+        }
+        return $"T{nextNum}";
+    }
+}

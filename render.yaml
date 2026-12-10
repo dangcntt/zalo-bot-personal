@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: zalo-bot-personal
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MongoDbConfig__DatabaseName
+        value: ZaloBotPersonalDb
+      - key: ZaloBot__BotMode
+        value: Personal
+      - key: ZaloBot__GeminiModel
+        value: gemini-2.5-flash
+      - key: ZaloBot__EnablePolling
+        value: "false"
+      - key: MongoDbConfig__ConnectionString
+        sync: false
+      - key: ZaloBot__BotToken
+        sync: false
+      - key: ZaloBot__GeminiApiKey
+        sync: false
+      - key: ZaloBot__AdminPassword
+        sync: false
+      - key: ZaloBot__PublicBaseUrl
+        sync: false
+      - key: ZaloBot__AllowedChatIds
+        sync: false

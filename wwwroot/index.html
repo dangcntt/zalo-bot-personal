@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zalo Bot HSCBCCVC — Bảng Quản Trị Nhanh</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #0068ff;
+      --primary-hover: #0054d1;
+      --primary-soft: rgba(0, 104, 255, 0.1);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.12);
+      --warning: #d97706;
+      --warning-soft: rgba(217, 119, 6, 0.12);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.1);
+      --shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+      --radius: 14px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-subtle: #1e293b;
+      --border: #273549;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --primary-soft: rgba(59, 130, 246, 0.18);
+      --success: #34d399;
+      --success-soft: rgba(52, 211, 153, 0.16);
+      --warning: #fbbf24;
+      --warning-soft: rgba(251, 191, 36, 0.16);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.16);
+      --shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 18px 48px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #0068ff, #0ea5e9);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+
+    .badge-ok { background: var(--success-soft); color: var(--success); }
+    .badge-warn { background: var(--warning-soft); color: var(--warning); }
+    .badge-err { background: var(--danger-soft); color: var(--danger); }
+    .badge-info { background: var(--primary-soft); color: var(--primary); }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* Stats strip */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .stat-label {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .stat-value {
+      font-size: 20px;
+      font-weight: 700;
+      word-break: break-word;
+    }
+
+    .stat-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    /* Quota Bar */
+    .quota-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+    .quota-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+    .quota-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .quota-metrics strong { color: var(--text); }
+    .quota-track {
+      width: 100%;
+      height: 8px;
+      background: var(--surface-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .quota-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--success);
+      transition: width 0.3s ease, background-color 0.2s ease;
+    }
+    .quota-fill.warning { background: var(--warning); }
+    .quota-fill.danger { background: var(--danger); }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--primary);
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 15px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover { opacity: 0.9; border-color: var(--primary); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+    .btn-sm { padding: 6px 10px; font-size: 12.5px; }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed var(--border);
+      background: var(--surface-subtle);
+      border-radius: 12px;
+      padding: 26px 18px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .dropzone p { margin: 6px 0 0; font-size: 13.5px; color: var(--text-muted); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 11px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .field .hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    input[type="text"], input[type="password"], select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+    }
+    textarea { resize: vertical; min-height: 92px; }
+    input:focus, select:focus, textarea:focus {
+      outline: 2px solid var(--primary-soft);
+      border-color: var(--primary);
+    }
+
+    /* Chat Box */
+    .chat-box {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      height: 390px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .msg {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13.8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg-bot {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-meta {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .msg-gallery {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .msg-photo-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .msg-photo-card img {
+      display: block;
+      width: 100%;
+      max-height: 260px;
+      object-fit: contain;
+      background: #fff;
+      cursor: zoom-in;
+    }
+
+    .msg-photo-cap {
+      padding: 6px 8px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+
+    .chip {
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--primary); color: var(--primary); }
+
+    .chat-input-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .callout {
+      background: var(--primary-soft);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13.3px;
+      margin-bottom: 16px;
+    }
+
+    .callout a { color: var(--primary); font-weight: 600; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      max-width: 780px;
+      width: 100%;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .chunk-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: var(--text);
+      color: var(--surface);
+      padding: 11px 16px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+      transition: all 0.2s ease;
+      z-index: 60;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    code {
+      background: var(--surface-subtle);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Top Header -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-icon">ZB</div>
+        <div>
+          <h1 id="brandTitle">Zalo Bot Hỗ Trợ HSCBCCVC</h1>
+          <p id="brandSubtitle">Trợ lý nhóm Zalo tra cứu tài liệu HDSD · Chạy 1 app .NET 9 duy nhất</p>
+        </div>
+      </div>
+      <div class="status-bar">
+        <span id="badgeMode" class="badge badge-info">🏛️ HSCBCCVC</span>
+        <span id="badgeOnline" class="badge badge-warn"><span class="dot"></span> Đang kiểm tra...</span>
+        <span id="badgeAi" class="badge badge-info">Chế độ AI</span>
+        <a id="lnkInviteBot" class="btn btn-sm" href="https://bot.zaloplatforms.com" target="_blank" rel="noopener">Quản lý Zalo Bot ↗</a>
+        <button class="btn btn-sm" id="btnTheme" title="Đổi giao diện Sáng / Tối">🌙 Tối</button>
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Tên Bot Zalo</div>
+        <div class="stat-value" id="statBotName">—</div>
+        <div class="stat-sub" id="statBotId">ID: —</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Kho tài liệu HDSD</div>
+        <div class="stat-value" id="statDocs">0 file</div>
+        <div class="stat-sub" id="statChunks">0 đoạn kiến thức</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Trạng thái trực Zalo (Polling)</div>
+        <div class="stat-value" id="statPolling">—</div>
+        <div class="stat-sub" id="statPollError">Đang lắng nghe tin nhắn...</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Lượt hỗ trợ đã ghi nhận</div>
+        <div class="stat-value" id="statMsgs">0</div>
+        <div class="stat-sub">Nhóm Zalo, Chat riêng & Test</div>
+      </div>
+    </div>
+
+    <!-- Quota Monitor Bar (Gói Zalo Bot BASIC) -->
+    <div class="quota-card">
+      <div class="quota-head">
+        <div>
+          <strong>📊 Hạn mức gói Zalo Bot <span id="quotaTier">BASIC</span></strong>
+          <span style="color:var(--text-muted); margin-left:6px;" id="quotaMonth">Tháng —</span>
+        </div>
+        <div class="quota-metrics">
+          <span>Tin gửi: <strong id="quotaMsgs">0 / 3.000 (0%)</strong></span>
+          <span>Người dùng: <strong id="quotaUsers">0 / 50</strong></span>
+          <span>Nhóm: <strong id="quotaGroups">0 / 3</strong></span>
+        </div>
+      </div>
+      <div class="quota-track">
+        <div class="quota-fill" id="quotaFill"></div>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="kb">📚 Kho Tài liệu HDSD</button>
+      <button class="tab-btn" data-tab="chat">💬 Chat Test thử</button>
+      <button class="tab-btn" data-tab="tickets" id="tabBtnTickets">🎫 Phiếu hỗ trợ &amp; Nhóm <span id="badgePendingTickets" class="badge badge-warn" style="display:none; margin-left:4px; padding:1px 7px; font-size:11px;">0</span></button>
+      <button class="tab-btn" data-tab="config">⚙️ Cấu hình Bot & Gemini Key</button>
+      <button class="tab-btn" data-tab="logs">📋 Nhật ký Zalo</button>
+    </div>
+
+    <!-- TAB 1: Knowledge Base -->
+    <div class="tab-panel active" id="tab-kb">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Nạp tài liệu HDSD cho Bot học</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a class="btn" id="btnBackupZip" href="/api/kb/backup-zip" title="Tải toàn bộ file Markdown & 20 ảnh hướng dẫn thành file .zip">💾 Tải sao lưu (.zip)</a>
+            <button class="btn" id="btnScanFolder">🔄 Quét thư mục TaiLieuHDSD</button>
+            <button class="btn btn-primary" id="btnPickFiles">⬆️ Chọn file tải lên</button>
+            <input type="file" id="fileInput" multiple accept=".docx,.pdf,.txt,.md" style="display:none" />
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropzone">
+          <strong>Kéo thả file HDSD (.docx, .pdf, .txt, .md) vào đây</strong>
+          <p>Hoặc chép thẳng file vào thư mục <code id="docsFolderPath">TaiLieuHDSD</code> rồi bấm "Quét thư mục TaiLieuHDSD".</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Danh sách tài liệu Bot đã học</h2>
+          <button class="btn btn-sm" id="btnRefreshDocs">Làm mới</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tên file</th>
+                <th>Loại</th>
+                <th>Đoạn kiến thức</th>
+                <th>Nguồn</th>
+                <th>Thời gian nạp</th>
+                <th style="width:165px">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="docsTableBody">
+              <tr><td colspan="6" style="color:var(--text-muted)">Đang tải...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: Chat Test -->
+    <div class="tab-panel" id="tab-chat">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Thử hỏi Bot ngay tại đây (trước khi nhắn trong Nhóm Zalo)</h2>
+          <label style="display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer;">
+            <input type="checkbox" id="chkGroupSim" checked />
+            Giả lập chat Nhóm Zalo (gọi tên & cắt @mention)
+          </label>
+        </div>
+
+        <div class="chips" id="chatChips">
+          <button class="chip" data-q="@Bot HSCBCC lỗi ký số Missing Credentials xử lý sao?">Lỗi ký số Missing Credentials</button>
+          <button class="chip" data-q="@Bot HSCBCC lỗi đơn vị quản lý không khớp đơn vị cha">Lỗi đơn vị quản lý 2026</button>
+          <button class="chip" data-q="@Bot HSCBCC hướng dẫn chuyển công tác trong tỉnh">Chuyển công tác trong tỉnh</button>
+          <button class="chip" data-q="@Bot HSCBCC cách ký duyệt hàng loạt lên quốc gia">Ký duyệt lên Quốc gia</button>
+          <button class="chip" data-q="@Bot HSCBCC quên mật khẩu và cách reset mật khẩu">Quên / Reset mật khẩu</button>
+          <button class="chip" data-q="@Bot HSCBCC cách xuất mẫu 2C sơ yếu lý lịch">Xuất Mẫu 2C / SYLL</button>
+        </div>
+
+        <div class="chat-box" id="chatBox">
+          <div class="msg msg-bot">
+            Xin chào anh! Hãy gõ thử một câu hỏi về phần mềm HSCBCCVC bên dưới để kiểm tra câu trả lời của Bot theo bộ tài liệu HDSD hiện tại.
+          </div>
+        </div>
+
+        <div class="chat-input-row">
+          <input type="text" id="chatInput" placeholder="Nhập câu hỏi test (ví dụ: quên mật khẩu làm sao mở)..." />
+          <button class="btn btn-primary" id="btnSendTest">Gửi câu hỏi</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: Config -->
+    <div class="tab-panel" id="tab-config">
+      <div class="callout">
+        <strong>Cách lấy Gemini API Key miễn phí (3 bước, 30 giây):</strong><br />
+        1. Mở <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio (aistudio.google.com/apikey) ↗</a> và đăng nhập bằng Gmail.<br />
+        2. Bấm nút <strong>Create API key</strong> (nếu chưa có dự án, bấm tạo nhanh project mặc định).<br />
+        3. Sao chép mã bắt đầu bằng <code>AIza...</code> dán vào ô <strong>Gemini API Key</strong> bên dưới rồi bấm <strong>Lưu cấu hình</strong>.
+        <br /><span style="color:var(--text-muted)">Nếu để trống Key, Bot vẫn chạy miễn phí 0 đồng bằng chế độ trích trực tiếp đoạn HDSD khớp nhất.</span>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Cấu hình kết nối & Trí tuệ nhân tạo</h2>
+          <button class="btn btn-primary" id="btnSaveConfig">💾 Lưu cấu hình</button>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="cfgBotMode">Chế độ hoạt động của Bot</label>
+            <select id="cfgBotMode">
+              <option value="Hscbcc">🏛️ Hỗ trợ nghiệp vụ HSCBCCVC (Khóa HDSD + Văn phong hành chính + Che PII)</option>
+              <option value="Personal">🤖 Trợ lý AI Cá nhân (Tự do mọi chủ đề + Khóa riêng tư AllowedChatIds)</option>
+            </select>
+            <div class="hint">Khi đổi chế độ giữa Công vụ và Cá nhân, bấm <strong>Lưu cấu hình</strong> để tự cập nhật Prompt &amp; Lời chào tương ứng.</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgAllowedChatIds">Khóa riêng tư — Chat ID được phép (<code>AllowedChatIds</code>)</label>
+            <input type="text" id="cfgAllowedChatIds" placeholder="Để trống = mở cho mọi người (nhập /myid để lấy ID)" />
+            <div class="hint">Với <strong>Bot Cá nhân</strong>, dán Zalo Chat ID của anh vào đây để chặn người lạ (nhiều ID cách nhau dấu phẩy).</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgGeminiKey">Gemini API Key <span id="lblGeminiStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+            <input type="password" id="cfgGeminiKey" placeholder="Dán mã AIza... (để trống nếu giữ nguyên)" autocomplete="off" />
+            <div class="hint">Hiện tại: <span id="lblGeminiMasked">Chưa cấu hình (chế độ 0 đồng)</span> · <a href="#" id="lnkClearGemini" style="color:var(--danger)">Xóa Key</a></div>
+          </div>
+
+          <div class="field">
+            <label for="cfgGeminiModel">Model Gemini (100% Free Tier)</label>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <select id="cfgGeminiModel" style="flex:1;">
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Khuyên dùng — Nhanh &amp; Miễn phí)</option>
+                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Siêu nhẹ &amp; Quota cao)</option>
+                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+              </select>
+              <button type="button" class="btn btn-sm" id="btnLoadModels" style="white-space:nowrap;">🔄 Tải model từ Key</button>
+            </div>
+            <div class="hint">Hỗ trợ tự động chuyển nóng sang model dự phòng khi gặp lỗi <code>429</code>/quá tải.</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgBotToken">Zalo Bot Token <span id="lblTokenStatus" class="badge badge-ok" style="margin-left:6px">Đã cấu hình</span></label>
+            <input type="password" id="cfgBotToken" placeholder="Chỉ nhập khi muốn đổi Bot Token mới" autocomplete="off" />
+            <div class="hint">Đang dùng: <span id="lblTokenMasked">—</span></div>
+          </div>
+
+          <div class="field">
+            <label>Chế độ nhận tin nhắn Zalo (Polling / Webhook Cloud)</label>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-weight:500; cursor:pointer;">
+              <input type="checkbox" id="cfgPolling" checked />
+              Bật Long-Polling tự động (dùng trên Windows hoặc ClawCloud Run chạy 24/7)
+            </label>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+              <button type="button" class="btn btn-sm" id="btnRegisterWebhook">🔗 Đăng ký Webhook Cloud (tự tắt Polling)</button>
+              <button type="button" class="btn btn-sm" id="btnDeleteWebhook">🔌 Xóa Webhook (chuyển về Polling)</button>
+            </div>
+            <div class="hint">Nếu deploy lên <strong>Render Free</strong>: nhập <code>PublicBaseUrl</code> (<code>https://...</code>), bấm Lưu, rồi bấm <strong>Đăng ký Webhook Cloud</strong>.</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgPublicBaseUrl">Link HTTPS công khai (<code>PublicBaseUrl</code>) <span id="lblGuideCount" class="badge badge-info" style="margin-left:6px">0 ảnh HDSD</span></label>
+            <input type="text" id="cfgPublicBaseUrl" placeholder="Ví dụ: https://zalo-bot.onrender.com hoặc https://ten-mien.trycloudflare.com" />
+            <div class="hint">Dùng để đăng ký Webhook Cloud, link trả lời nhanh và để Zalo tải ảnh minh họa HDSD.</div>
+          </div>
+
+          <div class="field">
+            <label for="cfgWebhookSecret">Webhook Secret Token (<code>X-Bot-Api-Secret-Token</code>)</label>
+            <input type="password" id="cfgWebhookSecret" placeholder="Tự sinh khi bấm Đăng ký Webhook (hoặc nhập tùy ý)" autocomplete="off" />
+            <div class="hint">Hiện tại: <span id="lblWebhookSecretMasked">Chưa đặt (tự sinh khi đăng ký Webhook)</span></div>
+          </div>
+
+          <div class="field">
+            <label>Gửi ảnh HDSD &amp; Tiết kiệm hạn mức tháng</label>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-weight:500; cursor:pointer;">
+              <input type="checkbox" id="cfgSendPhotos" checked />
+              Tự động gửi kèm 1–2 ảnh minh họa đúng bước (ở chế độ HSCBCCVC khi có <code>PublicBaseUrl</code>)
+            </label>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-weight:500; cursor:pointer;">
+              <input type="checkbox" id="cfgAutoQuotaSaver" checked />
+              Tự động tắt gửi ảnh Zalo khi dùng ≥ 60% hạn mức tin nhắn tháng (Auto Quota Saver)
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="cfgAdminChatId">Zalo Chat ID cán bộ kỹ thuật nhận chuyển tiếp <span id="lblAdminStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="cfgAdminChatId" placeholder="Nhắn /myid vào chat riêng Bot HSCBCC để lấy mã" />
+              <button type="button" class="btn btn-sm" id="btnTestAdminNotify" style="white-space:nowrap;">🔔 Gửi tin test</button>
+            </div>
+            <div style="display:flex; gap:8px; margin-top:6px; align-items:center;">
+              <select id="selPrivateChats" style="flex:1">
+                <option value="">-- Hoặc chọn nhanh tài khoản đã chat riêng với Bot --</option>
+              </select>
+              <button type="button" class="btn btn-sm" id="btnRefreshPrivateChats" title="Tải lại danh sách chat riêng">🔄</button>
+            </div>
+            <div class="hint">Mở chat riêng 1-1 với <strong>Bot HSCBCC</strong> nhắn <code>/myid</code> (hoặc 1 tin bất kỳ) rồi bấm 🔄 chọn tên anh và Lưu cấu hình.</div>
+          </div>
+
+          <div class="field">
+            <label>Chuyển tiếp câu hỏi chưa có HDSD sang Zalo kỹ thuật</label>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-weight:500; cursor:pointer;">
+              <input type="checkbox" id="cfgAdminEscalation" checked />
+              Tự động chuyển thẳng câu hỏi nghiệp vụ chưa có trong tài liệu (hoặc khi cán bộ yêu cầu gặp kỹ thuật) về Zalo của anh
+            </label>
+            <div class="hint">Các câu hỏi lạc đề (thời tiết, làm thơ, giải trí...) sẽ bị chặn từ chối lịch sự, <strong>không chuyển tiếp</strong> để tránh làm phiền.</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cfgSystemPrompt">Chỉ dẫn hệ thống (System Prompt — Quy định phong cách trả lời của Bot)</label>
+          <textarea id="cfgSystemPrompt" rows="5"></textarea>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="cfgWelcome">Lời chào khi người dùng gõ /help hoặc "Xin chào"</label>
+            <textarea id="cfgWelcome" rows="4"></textarea>
+          </div>
+          <div class="field">
+            <label for="cfgFallback">Câu trả lời khi tài liệu chưa có mục phù hợp</label>
+            <textarea id="cfgFallback" rows="4"></textarea>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: Support Tickets & Group Aliases -->
+    <div class="tab-panel" id="tab-tickets">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">🎫 Phiếu hỗ trợ 2 chiều (Chưa có trong HDSD)</h2>
+          <button class="btn btn-sm" id="btnRefreshTickets">🔄 Làm mới</button>
+        </div>
+        <div class="callout" style="margin-bottom:14px;">
+          Khi có người hỏi nội dung chưa có trong HDSD, Bot sẽ tạo mã phiếu (ví dụ <code>#T101</code>) và đẩy thông báo kèm tên nhóm về Zalo của anh.<br />
+          Anh có thể gõ <code>/traloi T101 &lt;Nội dung&gt;</code> ngay trên Zalo cá nhân hoặc trả lời trực tiếp ngay tại bảng bên dưới.
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:110px">Phiếu / Trạng thái</th>
+                <th style="width:190px">Người hỏi &amp; Nhóm</th>
+                <th>Câu hỏi</th>
+                <th style="width:340px">Phản hồi ngược về Zalo</th>
+              </tr>
+            </thead>
+            <tbody id="ticketsTableBody">
+              <tr><td colspan="4" style="color:var(--text-muted)">Đang tải...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">🏢 Sổ Tên Nhóm Zalo (Zalo Group Aliases)</h2>
+          <button class="btn btn-sm" id="btnRefreshGroups">🔄 Làm mới</button>
+        </div>
+        <div class="hint" style="margin-bottom:12px;">
+          Zalo Bot API chưa trả tự động tên nhóm, nên anh có thể đặt tên gợi nhớ tại đây hoặc gõ trực tiếp trong nhóm Zalo: <code>@Bot HSCBCC /datnhom Tên Nhóm</code>.
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:240px">Mã Nhóm Zalo (Chat ID)</th>
+                <th>Tên gợi nhớ của Nhóm</th>
+                <th style="width:160px">Cập nhật</th>
+                <th style="width:110px">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="groupsTableBody">
+              <tr><td colspan="4" style="color:var(--text-muted)">Đang tải...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: Logs -->
+    <div class="tab-panel" id="tab-logs">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Nhật ký tin nhắn gần nhất</h2>
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-sm" id="btnRefreshLogs">🔄 Làm mới</button>
+            <button class="btn btn-sm btn-danger" id="btnClearLogs">🗑️ Xóa nhật ký</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:130px">Thời gian / Kênh</th>
+                <th style="width:150px">Người hỏi</th>
+                <th>Câu hỏi</th>
+                <th>Bot trả lời</th>
+                <th style="width:120px">Chế độ</th>
+              </tr>
+            </thead>
+            <tbody id="logsTableBody">
+              <tr><td colspan="5" style="color:var(--text-muted)">Đang tải...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chunk Preview Modal -->
+  <div class="modal-backdrop" id="chunkModal">
+    <div class="modal">
+      <div class="modal-head">
+        <strong id="modalTitle">Chi tiết các đoạn kiến thức</strong>
+        <button class="btn btn-sm" id="btnCloseModal">Đóng ✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    function escapeHtml(s) {
+      return (s || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      try {
+        return new Date(iso).toLocaleString('vi-VN', { hour12: false });
+      } catch { return iso; }
+    }
+
+    // Theme toggle
+    const savedTheme = localStorage.getItem('zb_theme') || 'light';
+    document.documentElement.setAttribute('data-theme', savedTheme);
+    $('btnTheme').textContent = savedTheme === 'dark' ? '☀️ Sáng' : '🌙 Tối';
+    $('btnTheme').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('zb_theme', next);
+      $('btnTheme').textContent = next === 'dark' ? '☀️ Sáng' : '🌙 Tối';
+    });
+
+    // Tabs
+    let userClickedTab = false;
+    function activateTab(tabName) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      const panel = $('tab-' + tabName);
+      if (panel) panel.classList.add('active');
+      if (tabName === 'logs') loadLogs();
+      if (tabName === 'config') loadConfig();
+      if (tabName === 'tickets') { loadTickets(); loadGroups(); }
+    }
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        userClickedTab = true;
+        activateTab(btn.dataset.tab);
+      });
+    });
+
+    const hscbccChipsHtml = `
+      <button class="chip" data-q="@Bot HSCBCC lỗi ký số Missing Credentials xử lý sao?">Lỗi ký số Missing Credentials</button>
+      <button class="chip" data-q="@Bot HSCBCC lỗi đơn vị quản lý không khớp đơn vị cha">Lỗi đơn vị quản lý 2026</button>
+      <button class="chip" data-q="@Bot HSCBCC hướng dẫn chuyển công tác trong tỉnh">Chuyển công tác trong tỉnh</button>
+      <button class="chip" data-q="@Bot HSCBCC cách ký duyệt hàng loạt lên quốc gia">Ký duyệt lên Quốc gia</button>
+      <button class="chip" data-q="@Bot HSCBCC quên mật khẩu và cách reset mật khẩu">Quên / Reset mật khẩu</button>
+      <button class="chip" data-q="@Bot HSCBCC cách xuất mẫu 2C sơ yếu lý lịch">Xuất Mẫu 2C / SYLL</button>
+    `;
+
+    const personalChipsHtml = `
+      <button class="chip" data-q="Giải thích async/await trong C# ngắn gọn">Giải thích async/await C#</button>
+      <button class="chip" data-q="Soạn tin nhắn Zalo xin nghỉ phép lịch sự">Soạn tin nhắn Zalo</button>
+      <button class="chip" data-q="Gợi ý 3 cách tối ưu query MongoDB">Tối ưu query MongoDB</button>
+      <button class="chip" data-q="/myid">/myid (Xem Chat ID)</button>
+      <button class="chip" data-q="/clear">/clear (Xóa ngữ cảnh)</button>
+    `;
+
+    function bindChatChips() {
+      document.querySelectorAll('#chatChips .chip').forEach(c => {
+        c.addEventListener('click', () => sendTestChat(c.dataset.q));
+      });
+    }
+
+    let lastAppliedUiMode = null;
+
+    // Status
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/bot/status');
+        const data = await res.json();
+
+        const bOnline = $('badgeOnline');
+        if (data.online) {
+          bOnline.className = 'badge badge-ok';
+          bOnline.innerHTML = '<span class="dot"></span> Zalo Bot ONLINE';
+          $('statBotName').textContent = data.botInfo?.botName || 'Zalo Bot';
+          $('statBotId').textContent = 'ID: ' + (data.botInfo?.botId || '—') + (data.botInfo?.canJoinGroups ? ' · Hỗ trợ Nhóm' : '');
+        } else {
+          bOnline.className = 'badge badge-err';
+          bOnline.innerHTML = '<span class="dot"></span> Chưa kết nối Zalo';
+          $('statBotName').textContent = 'Chưa kết nối';
+          $('statBotId').textContent = data.botInfo?.errorMessage || 'Kiểm tra Bot Token';
+        }
+
+        const bAi = $('badgeAi');
+        bAi.className = data.hasGeminiKey ? 'badge badge-ok' : 'badge badge-info';
+        bAi.textContent = data.hasGeminiKey ? '✨ ' + data.aiMode : '⚡ Tra cứu 0 đồng';
+
+        const bMode = $('badgeMode');
+        if (bMode) {
+          bMode.className = data.isPersonalMode ? 'badge badge-ok' : 'badge badge-info';
+          bMode.textContent = data.isPersonalMode ? '🤖 Bot Cá nhân' : '🏛️ HSCBCCVC';
+        }
+        const chatIn = $('chatInput');
+        if (chatIn) {
+          chatIn.placeholder = data.isPersonalMode
+            ? 'Nhập bất kỳ câu hỏi nào cho Bot Cá nhân (hoặc /clear, /myid)...'
+            : 'Nhập câu hỏi test (ví dụ: quên mật khẩu làm sao mở)...';
+        }
+
+        const uiModeKey = data.isPersonalMode ? 'Personal' : 'Hscbcc';
+        if (lastAppliedUiMode !== uiModeKey) {
+          lastAppliedUiMode = uiModeKey;
+          if ($('brandTitle')) {
+            $('brandTitle').textContent = data.isPersonalMode ? 'Trợ lý AI Cá nhân Zalo' : 'Zalo Bot Hỗ Trợ HSCBCCVC';
+          }
+          if ($('brandSubtitle')) {
+            $('brandSubtitle').textContent = data.isPersonalMode
+              ? 'Bot Zalo AI miễn phí 0 đồng · Khóa riêng tư AllowedChatIds'
+              : 'Trợ lý nhóm Zalo tra cứu tài liệu HDSD · Chạy 1 app .NET 9 duy nhất';
+          }
+          if ($('tabBtnTickets')) {
+            $('tabBtnTickets').style.display = data.isPersonalMode ? 'none' : '';
+          }
+          if ($('chatChips')) {
+            $('chatChips').innerHTML = data.isPersonalMode ? personalChipsHtml : hscbccChipsHtml;
+            bindChatChips();
+          }
+          if ($('chkGroupSim')) {
+            $('chkGroupSim').checked = !data.isPersonalMode;
+          }
+          if (data.isPersonalMode && !userClickedTab) {
+            activateTab('chat');
+          }
+        }
+
+        $('statDocs').textContent = `${data.stats?.documents || 0} file`;
+        $('statChunks').textContent = `${data.stats?.chunks || 0} đoạn kiến thức`;
+        $('statMsgs').textContent = `${data.stats?.totalMessages || 0}`;
+        const pCount = data.stats?.pendingTickets || 0;
+        const pBadge = $('badgePendingTickets');
+        if (pBadge) {
+          pBadge.textContent = pCount;
+          pBadge.style.display = pCount > 0 ? 'inline-flex' : 'none';
+        }
+        $('docsFolderPath').textContent = data.docsFolder || 'TaiLieuHDSD';
+
+        $('statPolling').textContent = data.pollingActive ? 'Đang chạy' : (data.pollingEnabled ? 'Đang khởi động' : 'Đang tắt');
+        $('statPollError').textContent = data.lastPollingError
+          ? 'Lỗi: ' + data.lastPollingError
+          : (data.lastPollAtUtc ? 'Cập nhật: ' + fmtDate(data.lastPollAtUtc) : 'Đang lắng nghe tin nhắn Zalo...');
+
+        if (data.quota) {
+          const q = data.quota;
+          $('quotaTier').textContent = q.accountTier || 'BASIC';
+          $('quotaMonth').textContent = 'Tháng ' + (q.monthKey || '—');
+          $('quotaMsgs').textContent = `${(q.messagesSent || 0).toLocaleString('vi-VN')} / ${(q.messageLimit || 3000).toLocaleString('vi-VN')} (${q.percentUsed ?? 0}%)`;
+          $('quotaUsers').textContent = `${q.uniqueUsers || 0} / ${q.userLimit || 50}`;
+          $('quotaGroups').textContent = `${q.uniqueGroups || 0} / ${q.groupLimit || 3}`;
+          const fill = $('quotaFill');
+          fill.style.width = Math.min(100, Math.max(1, q.percentUsed || 0)) + '%';
+          fill.className = 'quota-fill' + (q.level === 'danger' ? ' danger' : (q.level === 'warning' ? ' warning' : ''));
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    // Documents
+    async function loadDocuments() {
+      const tbody = $('docsTableBody');
+      try {
+        const res = await fetch('/api/kb/documents');
+        const data = await res.json();
+        if (data.docsFolder) $('docsFolderPath').textContent = data.docsFolder;
+        const items = data.items || [];
+        if (items.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" style="color:var(--text-muted)">Chưa có tài liệu HDSD nào. Hãy kéo thả file .docx/.pdf/.txt lên khung bên trên.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = items.map(doc => `
+          <tr>
+            <td><strong>${escapeHtml(doc.fileName)}</strong><br/><span style="font-size:12px;color:var(--text-muted)">${(doc.fileSize / 1024).toFixed(1)} KB</span></td>
+            <td><code>${escapeHtml(doc.fileType)}</code></td>
+            <td><span class="badge badge-info">${doc.chunkCount} mục</span></td>
+            <td>${doc.source === 'Folder' ? '📁 Thư mục' : '⬆️ Tải lên'}</td>
+            <td>${fmtDate(doc.uploadedAt)}</td>
+            <td>
+              <button class="btn btn-sm" onclick="viewChunks('${doc.id}', '${escapeHtml(doc.fileName)}')">Xem mục</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteDoc('${doc.id}', '${escapeHtml(doc.fileName)}')">Xóa</button>
+            </td>
+          </tr>
+        `).join('');
+      } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Lỗi tải danh sách tài liệu.</td></tr>';
+      }
+    }
+
+    async function uploadFiles(fileList) {
+      if (!fileList || fileList.length === 0) return;
+      const fd = new FormData();
+      for (const f of fileList) fd.append('files', f);
+
+      showToast('Đang đọc và tách kiến thức từ file...');
+      try {
+        const res = await fetch('/api/kb/upload', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.message || 'Lỗi tải file');
+          return;
+        }
+        const errNote = (data.errors && data.errors.length) ? ` (${data.errors.length} lỗi)` : '';
+        showToast((data.message || 'Đã nạp thành công') + errNote);
+        await Promise.all([loadDocuments(), loadStatus()]);
+      } catch (e) {
+        showToast('Lỗi kết nối khi tải file.');
+      }
+    }
+
+    window.viewChunks = async (id, fileName) => {
+      $('modalTitle').textContent = `Các đoạn kiến thức: ${fileName}`;
+      $('modalBody').innerHTML = 'Đang tải...';
+      $('chunkModal').classList.add('open');
+      try {
+        const res = await fetch(`/api/kb/documents/${encodeURIComponent(id)}/chunks`);
+        const chunks = await res.json();
+        $('modalBody').innerHTML = chunks.map((c, i) => `
+          <div class="chunk-card">
+            <div style="font-weight:700; color:var(--primary); margin-bottom:6px;">#${i + 1} · ${escapeHtml(c.sectionTitle)}</div>
+            <div>${escapeHtml(c.content)}</div>
+          </div>
+        `).join('') || '<div>Không có đoạn kiến thức nào.</div>';
+      } catch {
+        $('modalBody').innerHTML = '<div style="color:var(--danger)">Không thể tải chi tiết.</div>';
+      }
+    };
+
+    window.deleteDoc = async (id, fileName) => {
+      if (!confirm(`Xóa tài liệu "${fileName}" khỏi bộ nhớ Bot?`)) return;
+      const res = await fetch('/api/kb/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      });
+      if (res.ok) {
+        showToast('Đã xóa tài liệu ' + fileName);
+        await Promise.all([loadDocuments(), loadStatus()]);
+      }
+    };
+
+    $('btnCloseModal').addEventListener('click', () => $('chunkModal').classList.remove('open'));
+    $('chunkModal').addEventListener('click', (e) => { if (e.target === $('chunkModal')) $('chunkModal').classList.remove('open'); });
+
+    $('btnPickFiles').addEventListener('click', () => $('fileInput').click());
+    $('dropzone').addEventListener('click', () => $('fileInput').click());
+    $('fileInput').addEventListener('change', (e) => { uploadFiles(e.target.files); e.target.value = ''; });
+    $('dropzone').addEventListener('dragover', (e) => { e.preventDefault(); $('dropzone').classList.add('dragover'); });
+    $('dropzone').addEventListener('dragleave', () => $('dropzone').classList.remove('dragover'));
+    $('dropzone').addEventListener('drop', (e) => {
+      e.preventDefault();
+      $('dropzone').classList.remove('dragover');
+      uploadFiles(e.dataTransfer.files);
+    });
+
+    $('btnScanFolder').addEventListener('click', async () => {
+      showToast('Đang quét thư mục TaiLieuHDSD...');
+      const res = await fetch('/api/kb/scan-folder', { method: 'POST' });
+      const data = await res.json();
+      showToast(data.message || 'Đã quét xong.');
+      await Promise.all([loadDocuments(), loadStatus()]);
+    });
+    $('btnRefreshDocs').addEventListener('click', loadDocuments);
+
+    // Chat Test
+    async function sendTestChat(questionText) {
+      const q = (questionText ?? $('chatInput').value).trim();
+      if (!q) return;
+      $('chatInput').value = '';
+
+      const box = $('chatBox');
+      const userDiv = document.createElement('div');
+      userDiv.className = 'msg msg-user';
+      userDiv.textContent = q;
+      box.appendChild(userDiv);
+
+      const loadingDiv = document.createElement('div');
+      loadingDiv.className = 'msg msg-bot';
+      loadingDiv.textContent = 'Đang tra cứu tài liệu HDSD...';
+      box.appendChild(loadingDiv);
+      box.scrollTop = box.scrollHeight;
+
+      try {
+        const res = await fetch('/api/bot/test-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: q,
+            isGroupChat: $('chkGroupSim').checked,
+            senderName: 'Anh Đăng'
+          })
+        });
+        const data = await res.json();
+        loadingDiv.textContent = data.reply || data.message || 'Không có phản hồi.';
+        if (data.images && data.images.length) {
+          const gallery = document.createElement('div');
+          gallery.className = 'msg-gallery';
+          gallery.innerHTML = data.images.map(img => `
+            <div class="msg-photo-card">
+              <a href="${escapeHtml(img.url)}" target="_blank" rel="noopener" title="Bấm xem ảnh kích thước đầy đủ">
+                <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.caption || 'Ảnh minh họa')}" loading="lazy" />
+              </a>
+              ${img.caption ? `<div class="msg-photo-cap">🖼️ ${escapeHtml(img.caption)}</div>` : ''}
+            </div>
+          `).join('');
+          loadingDiv.appendChild(gallery);
+        }
+        const meta = document.createElement('div');
+        meta.className = 'msg-meta';
+        meta.innerHTML = `<span class="badge badge-info">${escapeHtml(data.aiProvider || 'Bot')}</span>` +
+          (data.needsAdminEscalation ? `<span class="badge badge-warn">🔔 Sẽ chuyển tiếp sang Zalo kỹ thuật</span>` : '') +
+          (data.images && data.images.length ? `<span class="badge badge-ok">🖼️ ${data.images.length} ảnh minh họa</span>` : '') +
+          (data.matchedSources || []).map(s => `<span>📄 ${escapeHtml(s)}</span>`).join('');
+        loadingDiv.appendChild(meta);
+        loadStatus();
+      } catch {
+        loadingDiv.textContent = 'Lỗi kết nối tới server Bot.';
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+
+    $('btnSendTest').addEventListener('click', () => sendTestChat());
+    $('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTestChat(); });
+    bindChatChips();
+
+    function setGeminiModelValue(modelId) {
+      const sel = $('cfgGeminiModel');
+      const val = (modelId || 'gemini-2.5-flash').trim();
+      if (!Array.from(sel.options).some(o => o.value === val)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      }
+      sel.value = val;
+    }
+
+    // Config
+    let clearGeminiRequested = false;
+    async function loadConfig() {
+      try {
+        const res = await fetch('/api/bot/config');
+        const c = await res.json();
+        clearGeminiRequested = false;
+        $('cfgBotMode').value = c.botMode || 'Hscbcc';
+        $('cfgAllowedChatIds').value = c.allowedChatIds || '';
+        $('cfgGeminiKey').value = '';
+        $('cfgBotToken').value = '';
+        $('cfgWebhookSecret').value = '';
+        setGeminiModelValue(c.geminiModel || 'gemini-2.5-flash');
+        $('cfgPolling').checked = c.enablePolling !== false;
+        $('cfgPublicBaseUrl').value = c.publicBaseUrl || '';
+        $('cfgSendPhotos').checked = c.enableSendPhotos !== false;
+        $('cfgAutoQuotaSaver').checked = c.autoQuotaSaver !== false;
+        $('cfgAdminChatId').value = c.adminZaloChatId || '';
+        $('cfgAdminEscalation').checked = c.enableAdminEscalation !== false;
+        $('lblAdminStatus').className = c.adminZaloChatId ? 'badge badge-ok' : 'badge badge-warn';
+        $('lblAdminStatus').textContent = c.adminZaloChatId ? 'Đã liên kết' : 'Chưa gắn';
+        $('lblGuideCount').textContent = `${c.guideImageCount || 0} ảnh HDSD sẵn sàng`;
+        $('lblWebhookSecretMasked').textContent = c.hasWebhookSecret ? (c.webhookSecretMasked || 'Đã cấu hình') : 'Chưa đặt (tự sinh khi đăng ký Webhook)';
+        $('cfgSystemPrompt').value = c.systemPrompt || '';
+        $('cfgWelcome').value = c.welcomeMessage || '';
+        $('cfgFallback').value = c.fallbackMessage || '';
+
+        $('lblGeminiStatus').className = c.hasGeminiApiKey ? 'badge badge-ok' : 'badge badge-warn';
+        $('lblGeminiStatus').textContent = c.hasGeminiApiKey ? 'Đã kích hoạt' : 'Chưa gắn';
+        $('lblGeminiMasked').textContent = c.hasGeminiApiKey ? c.geminiApiKeyMasked : 'Chưa cấu hình (chế độ 0 đồng)';
+
+        $('lblTokenStatus').className = c.hasBotToken ? 'badge badge-ok' : 'badge badge-err';
+        $('lblTokenStatus').textContent = c.hasBotToken ? 'Đã cấu hình' : 'Thiếu Token';
+        $('lblTokenMasked').textContent = c.botTokenMasked || 'Chưa nhập';
+      } catch (e) { console.error(e); }
+    }
+
+    $('btnLoadModels').addEventListener('click', async () => {
+      const btn = $('btnLoadModels');
+      const currentVal = $('cfgGeminiModel').value;
+      btn.disabled = true;
+      btn.textContent = '⏳ Đang tải...';
+      try {
+        const res = await fetch('/api/bot/gemini-models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: $('cfgGeminiKey').value.trim() || null })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.message || 'Không tải được danh sách model.');
+          return;
+        }
+        const models = data.models || [];
+        if (models.length === 0) {
+          showToast('Không tìm thấy model generateContent nào từ Key này.');
+          return;
+        }
+        const sel = $('cfgGeminiModel');
+        sel.innerHTML = models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}${m.displayName && m.displayName !== m.id ? ' — ' + escapeHtml(m.displayName) : ''}</option>`).join('');
+        setGeminiModelValue(currentVal);
+        showToast(`Đã tải ${models.length} model khả dụng từ Google AI Studio.`);
+      } catch {
+        showToast('Lỗi kết nối khi tải danh sách model Gemini.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 Tải model từ Key';
+      }
+    });
+
+    $('btnRegisterWebhook').addEventListener('click', async () => {
+      showToast('Đang đăng ký Webhook với Zalo...');
+      const res = await fetch('/api/bot/webhook/register', { method: 'POST' });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Đã đăng ký Webhook.' : 'Đăng ký Webhook thất bại.'));
+      if (res.ok) await Promise.all([loadConfig(), loadStatus()]);
+    });
+
+    $('btnDeleteWebhook').addEventListener('click', async () => {
+      showToast('Đang xóa Webhook...');
+      const res = await fetch('/api/bot/webhook/delete', { method: 'POST' });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Đã xóa Webhook.' : 'Xóa Webhook thất bại.'));
+      if (res.ok) await Promise.all([loadConfig(), loadStatus()]);
+    });
+
+    $('lnkClearGemini').addEventListener('click', (e) => {
+      e.preventDefault();
+      clearGeminiRequested = true;
+      $('cfgGeminiKey').value = '';
+      $('lblGeminiMasked').textContent = 'Sẽ xóa Key khi bấm Lưu (chuyển về chế độ 0 đồng)';
+      showToast('Bấm "Lưu cấu hình" để xác nhận xóa Gemini Key.');
+    });
+
+    $('btnSaveConfig').addEventListener('click', async () => {
+      const payload = {
+        botMode: $('cfgBotMode').value,
+        allowedChatIds: $('cfgAllowedChatIds').value.trim(),
+        botToken: $('cfgBotToken').value.trim() || null,
+        geminiApiKey: $('cfgGeminiKey').value.trim() || null,
+        clearGeminiApiKey: clearGeminiRequested,
+        geminiModel: $('cfgGeminiModel').value,
+        enablePolling: $('cfgPolling').checked,
+        publicBaseUrl: $('cfgPublicBaseUrl').value.trim(),
+        webhookSecretToken: $('cfgWebhookSecret').value.trim() || null,
+        enableSendPhotos: $('cfgSendPhotos').checked,
+        autoQuotaSaver: $('cfgAutoQuotaSaver').checked,
+        adminZaloChatId: $('cfgAdminChatId').value.trim(),
+        enableAdminEscalation: $('cfgAdminEscalation').checked,
+        systemPrompt: $('cfgSystemPrompt').value,
+        welcomeMessage: $('cfgWelcome').value,
+        fallbackMessage: $('cfgFallback').value
+      };
+
+      const res = await fetch('/api/bot/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(data.message || 'Đã lưu cấu hình.');
+        await Promise.all([loadConfig(), loadStatus()]);
+      } else {
+        showToast(data.message || 'Lỗi lưu cấu hình.');
+      }
+    });
+
+    // Logs
+    async function loadLogs() {
+      const tbody = $('logsTableBody');
+      try {
+        const res = await fetch('/api/bot/logs?limit=60');
+        const logs = await res.json();
+        if (!logs.length) {
+          tbody.innerHTML = '<tr><td colspan="5" style="color:var(--text-muted)">Chưa có tin nhắn nào.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = logs.map(l => `
+          <tr>
+            <td>${fmtDate(l.createdAt)}<br/><span class="badge ${l.chatType === 'GROUP' ? 'badge-ok' : 'badge-info'}">${escapeHtml(l.chatType)}</span></td>
+            <td><strong>${escapeHtml(l.senderName)}</strong></td>
+            <td>${escapeHtml(l.question)}</td>
+            <td style="white-space:pre-wrap; max-width:380px;">${escapeHtml((l.reply || '').slice(0, 320))}${(l.reply || '').length > 320 ? '...' : ''}</td>
+            <td>
+              <span class="badge ${l.usedAi ? 'badge-ok' : 'badge-warn'}">${escapeHtml(l.aiProvider)}</span>
+              ${l.escalatedToAdmin ? `<div style="margin-top:4px"><span class="badge badge-warn">🔔 Chuyển kỹ thuật</span></div>` : ''}
+              ${l.sentImages && l.sentImages.length ? `<div style="margin-top:4px"><span class="badge badge-info">🖼️ ${l.sentImages.length} ảnh</span></div>` : ''}
+            </td>
+          </tr>
+        `).join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="5" style="color:var(--danger)">Lỗi tải nhật ký.</td></tr>';
+      }
+    }
+
+    $('btnRefreshLogs').addEventListener('click', loadLogs);
+    $('btnClearLogs').addEventListener('click', async () => {
+      if (!confirm('Xóa toàn bộ nhật ký tin nhắn?')) return;
+      await fetch('/api/bot/logs/clear', { method: 'POST' });
+      showToast('Đã xóa nhật ký.');
+      await Promise.all([loadLogs(), loadStatus()]);
+    });
+
+    async function loadPrivateChats() {
+      try {
+        const res = await fetch('/api/bot/private-chats');
+        const list = await res.json();
+        const sel = $('selPrivateChats');
+        sel.innerHTML = '<option value="">-- Hoặc chọn nhanh tài khoản đã chat riêng với Bot --</option>' +
+          list.map(u => `<option value="${escapeHtml(u.chatId)}">${escapeHtml(u.senderName)} (${escapeHtml(u.chatId)})</option>`).join('');
+      } catch (e) { console.error(e); }
+    }
+
+    $('selPrivateChats').addEventListener('change', (e) => {
+      if (e.target.value) $('cfgAdminChatId').value = e.target.value;
+    });
+    $('btnRefreshPrivateChats').addEventListener('click', loadPrivateChats);
+
+    $('btnTestAdminNotify').addEventListener('click', async () => {
+      const targetId = $('cfgAdminChatId').value.trim();
+      const res = await fetch('/api/bot/test-admin-notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminZaloChatId: targetId || null })
+      });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Đã gửi tin test.' : 'Gửi tin test thất bại.'));
+    });
+
+    // Tickets & Group Aliases
+    async function loadTickets() {
+      const tbody = $('ticketsTableBody');
+      try {
+        const res = await fetch('/api/bot/tickets?limit=50');
+        const data = await res.json();
+        const items = data.items || [];
+        if (!items.length) {
+          tbody.innerHTML = '<tr><td colspan="4" style="color:var(--text-muted)">Chưa có phiếu hỗ trợ nào.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = items.map(t => {
+          const isGroup = (t.targetChatType || '').toUpperCase() === 'GROUP';
+          const srcLabel = isGroup
+            ? (t.groupName ? `🏢 ${escapeHtml(t.groupName)}` : `🏢 Nhóm chưa đặt tên`)
+            : '💬 Chat riêng 1-1';
+          const statusBadge = t.status === 'Replied'
+            ? '<span class="badge badge-ok">✅ Đã trả lời</span>'
+            : '<span class="badge badge-warn">⏳ Chờ xử lý</span>';
+
+          const replyBox = t.status === 'Replied'
+            ? `<div style="font-size:12.5px; white-space:pre-wrap; background:var(--surface-subtle); padding:8px 10px; border-radius:8px; border:1px solid var(--border);">${escapeHtml(t.adminReply)}</div>
+               <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">Đã gửi lúc ${fmtDate(t.repliedAt)} ${t.learnedToKb ? '· <span class="badge badge-info">🧠 Đã dạy Bot</span>' : ''}</div>`
+            : `<textarea id="reply_${escapeHtml(t.ticketCode)}" rows="2" placeholder="Nhập câu trả lời gửi về đúng nhóm/người hỏi..."></textarea>
+               <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-top:5px; cursor:pointer;">
+                 <input type="checkbox" id="learn_${escapeHtml(t.ticketCode)}" checked />
+                 🧠 Dạy Bot học luôn câu này
+               </label>
+               <button class="btn btn-primary btn-sm" style="margin-top:6px;" onclick="sendTicketReply('${escapeHtml(t.ticketCode)}')">📤 Gửi phản hồi về Zalo</button>`;
+
+          return `
+            <tr>
+              <td><strong>#${escapeHtml(t.ticketCode)}</strong><div style="margin-top:4px">${statusBadge}</div><div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">${fmtDate(t.createdAt)}</div></td>
+              <td><strong>${escapeHtml(t.senderName)}</strong><div style="font-size:11.5px;color:var(--text-muted)">ID: ${escapeHtml(t.senderId)}</div><div style="margin-top:4px;font-size:12.5px">${srcLabel}</div><div style="font-size:11px;color:var(--text-muted)">${escapeHtml(t.targetChatId)}</div></td>
+              <td>${escapeHtml(t.question)}<div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">📌 ${escapeHtml(t.escalationReason)}</div></td>
+              <td>${replyBox}</td>
+            </tr>`;
+        }).join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--danger)">Lỗi tải danh sách phiếu hỗ trợ.</td></tr>';
+      }
+    }
+
+    window.sendTicketReply = async (code) => {
+      const box = $('reply_' + code);
+      const chkLearn = $('learn_' + code);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) { showToast('Vui lòng nhập nội dung phản hồi trước khi gửi.'); return; }
+      const res = await fetch('/api/bot/tickets/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketCode: code, replyText: txt, learnToKb: chkLearn ? chkLearn.checked : false })
+      });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Đã gửi phản hồi.' : 'Gửi thất bại.'));
+      if (res.ok) {
+        await Promise.all([loadTickets(), loadStatus(), loadDocuments()]);
+      }
+    };
+
+    async function loadGroups() {
+      const tbody = $('groupsTableBody');
+      try {
+        const res = await fetch('/api/bot/groups');
+        const list = await res.json();
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="4" style="color:var(--text-muted)">Bot chưa ghi nhận tin nhắn từ nhóm Zalo nào.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map((g, idx) => `
+          <tr>
+            <td><code>${escapeHtml(g.groupId)}</code></td>
+            <td><input type="text" id="grp_${idx}" value="${escapeHtml(g.groupName || '')}" placeholder="Nhập tên nhóm gợi nhớ (VD: Nhóm Hỗ trợ Xã Phường)" /></td>
+            <td>${fmtDate(g.updatedAt)}</td>
+            <td><button class="btn btn-primary btn-sm" onclick="saveGroupAlias('${escapeHtml(g.groupId)}', 'grp_${idx}')">💾 Lưu</button></td>
+          </tr>
+        `).join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--danger)">Lỗi tải danh sách nhóm Zalo.</td></tr>';
+      }
+    }
+
+    window.saveGroupAlias = async (groupId, inputId) => {
+      const input = $(inputId);
+      const name = (input ? input.value : '').trim();
+      const res = await fetch('/api/bot/groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groupId, groupName: name })
+      });
+      const data = await res.json();
+      showToast(data.message || 'Đã lưu tên nhóm.');
+      if (res.ok) loadGroups();
+    };
+
+    $('btnRefreshTickets').addEventListener('click', loadTickets);
+    $('btnRefreshGroups').addEventListener('click', loadGroups);
+
+    // Initial load
+    loadStatus();
+    loadDocuments();
+    loadConfig();
+    loadPrivateChats();
+    loadTickets();
+    loadGroups();
+    setInterval(loadStatus, 15000);
+  </script>
+</body>
+</html>
