@@ -121,6 +121,21 @@ public partial class ZaloMessageProcessorService
             _logger.LogDebug(ex, "Không ghi nhận được thông tin người dùng/nhóm vào quota tháng.");
         }
 
+        var isAdminSender = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
+                            string.Equals(incoming.SenderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal);
+
+        if (!isImageEvent && !isFileOrUnsupportedEvent &&
+            (cleanQuestion.Equals("/", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.Equals("/lenh", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.Equals("/trogiup", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.Equals("/help", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.Equals("/commands", StringComparison.OrdinalIgnoreCase)))
+        {
+            var helpText = GetSlashCommandsHelpMessage(isAdminSender, config.IsPersonalMode);
+            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, helpText, ct);
+            return;
+        }
+
         if (!isImageEvent && !isFileOrUnsupportedEvent &&
             (cleanQuestion.Equals("/tygia", StringComparison.OrdinalIgnoreCase) ||
              cleanQuestion.StartsWith("/tygia ", StringComparison.OrdinalIgnoreCase)))
@@ -129,9 +144,6 @@ public partial class ZaloMessageProcessorService
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
             return;
         }
-
-        var isAdminSender = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
-                            string.Equals(incoming.SenderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal);
 
         // Admin-only group command: /datnhom <Tên nhóm> (enabled in both Personal and HSCBCC modes)
         if (isGroup && isAdminSender &&
@@ -1455,6 +1467,49 @@ public partial class ZaloMessageProcessorService
 
         error = "Chưa nhận diện được thời gian. Dùng: <số>p (15p), <số>g (2g), HH:mm (17:00), hoặc HH:mm dd/MM (08:30 15/12).";
         return false;
+    }
+
+    private static string GetSlashCommandsHelpMessage(bool isAdmin, bool isPersonalMode)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("📌 DANH SÁCH CÁC LỆNH / (SLASH COMMANDS) CỦA BOT:\n");
+
+        sb.AppendLine("🔍 1. TRUY VẤN & TIỆN ÍCH:");
+        sb.AppendLine("• /myid : Xem Zalo Chat ID cá nhân/nhóm của bạn");
+        sb.AppendLine("• /tygia : Tra cứu tỷ giá ngoại tệ Vietcombank mới nhất");
+        sb.AppendLine("• /lenh | /trogiup | /help | / : Xem danh sách tất cả các lệnh /");
+
+        sb.AppendLine("\n⏰ 2. NHẮC VIỆC & GHI CHÚ CÁ NHÂN:");
+        sb.AppendLine("• /nhac <thời gian> <nội dung> : Hẹn giờ nhắc việc (VD: /nhac 15p họp nhóm, /nhac 17:30 đón con)");
+        sb.AppendLine("• /dsnhac : Xem danh sách các nhắc nhở đang chờ");
+        sb.AppendLine("• /xoanhac <mã> : Hủy/xóa lịch nhắc việc");
+        sb.AppendLine("• /ghichu <nội dung> : Lưu ghi chú cá nhân (gõ /ghichu hoặc /dsghichu để xem tất cả)");
+        sb.AppendLine("• /xoaghichu <mã> : Xóa ghi chú cá nhân");
+
+        sb.AppendLine("\n💡 3. ĐỀ XUẤT TÍNH NĂNG:");
+        sb.AppendLine("• /gopy <mô tả> : Gửi đề xuất tính năng mới cho Admin/Chủ sở hữu");
+
+        if (isAdmin)
+        {
+            sb.AppendLine("\n⚙️ 4. QUẢN TRỊ (DÀNH CHO ADMIN):");
+            sb.AppendLine("• /datnhom <Tên nhóm> : (Trong nhóm) Đặt tên gợi nhớ cho nhóm Zalo");
+            if (!isPersonalMode)
+            {
+                sb.AppendLine("• /ds hoặc /phieu : Xem danh sách các phiếu hỗ trợ đang chờ");
+                sb.AppendLine("• /tl <MãPhiếu> <Nội dung> (hoặc > <Nội dung>) : Trả lời phiếu hỗ trợ");
+            }
+
+            sb.AppendLine("\n🚀 5. AI CODER & TỰ ĐỘNG PHÁT TRIỂN (ADMIN):");
+            sb.AppendLine("• /dev <mô tả> : Ra lệnh cho AI Coder tự viết code & tạo PR GitHub");
+            sb.AppendLine("• /dsdev : Xem danh sách các Dev Jobs");
+            sb.AppendLine("• /chay <MãJob> : Chạy/kích hoạt lại máy ảo Cloud cho Job");
+            sb.AppendLine("• /sua <MãJob> <yêu cầu> : Yêu cầu AI sửa tiếp code trên nhánh nháp");
+            sb.AppendLine("• /duyet <MãJob> : Duyệt PR, merge main & tự động deploy Render");
+            sb.AppendLine("• /huy <MãJob> : Hủy nhánh nháp của Job");
+            sb.AppendLine("• /tuchoi <MãJob> [lý do] : Từ chối đề xuất tính năng");
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     private async Task RunTypingLoopAsync(string botToken, string chatId, CancellationToken ct)
