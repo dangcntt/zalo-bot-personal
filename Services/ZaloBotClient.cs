@@ -264,6 +264,42 @@ public class ZaloBotClient
         return (true, null);
     }
 
+    public async Task<bool> SendTypingActionAsync(
+        string botToken,
+        string chatId,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId))
+            return false;
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            var client = _httpClientFactory.CreateClient("ZaloClient");
+            var url = $"{BaseApiUrl}/bot{botToken.Trim()}/sendChatAction";
+            var payload = JsonSerializer.Serialize(new { chat_id = chatId.Trim(), action = "typing" });
+
+            using var resp = await client.PostAsync(
+                url,
+                new StringContent(payload, Encoding.UTF8, "application/json"),
+                timeoutCts.Token);
+
+            if (!resp.IsSuccessStatusCode)
+                return false;
+
+            var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Không gửi được trạng thái typing tới ChatId={ChatId}.", chatId);
+            return false;
+        }
+    }
+
     public async Task<(bool Ok, byte[]? Bytes, string MimeType, string? Error)> DownloadMediaAsync(
         string mediaUrl,
         long maxBytes = 10 * 1024 * 1024,

@@ -269,56 +269,73 @@ public partial class ZaloMessageProcessorService
 
         byte[]? downloadedImage = null;
         string? downloadedMime = null;
-        if (isImageEvent)
+        AiReplyResultDto aiResult;
+
+        using (var typingCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            var dl = await _zaloClient.DownloadMediaAsync(incoming.PhotoUrl, ct: ct);
-            if (!dl.Ok || dl.Bytes is null)
+            var typingTask = RunTypingLoopAsync(config.BotToken, incoming.ChatId, typingCts.Token);
+            try
             {
-                _logger.LogWarning("Tải ảnh từ Zalo thất bại (ChatId={ChatId}): {Error}", incoming.ChatId, dl.Error);
-                const string dlErrReply = "⚠️ Mình chưa tải được hình ảnh vừa gửi (có thể ảnh quá lớn >10MB hoặc link hết hạn). Bạn gửi lại giúp mình nhé!";
-                var (errSentOk, errSentMsg) = config.IsPersonalMode && isGroup
-                    ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, quotedPreview: null, dlErrReply, ct)
-                    : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, dlErrReply, ct);
-
-                await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+                if (isImageEvent)
                 {
-                    MessageId = incoming.MessageId,
-                    ChatId = incoming.ChatId,
-                    ChatType = incoming.ChatType,
-                    SenderId = incoming.SenderId,
-                    SenderName = incoming.SenderName,
-                    Question = string.IsNullOrWhiteSpace(cleanQuestion) ? "[Hình ảnh]" : $"[Hình ảnh] {cleanQuestion}",
-                    Reply = errSentOk ? dlErrReply : $"[LỖI GỬI ZALO: {errSentMsg}]\n{dlErrReply}",
-                    MatchedSources = [],
-                    SentImages = [],
-                    UsedAi = false,
-                    AiProvider = "ImageDownloadError",
-                    CreatedAt = DateTime.UtcNow
-                }, cancellationToken: ct);
-                return;
+                    var dl = await _zaloClient.DownloadMediaAsync(incoming.PhotoUrl, ct: ct);
+                    if (!dl.Ok || dl.Bytes is null)
+                    {
+                        _logger.LogWarning("Tải ảnh từ Zalo thất bại (ChatId={ChatId}): {Error}", incoming.ChatId, dl.Error);
+                        const string dlErrReply = "⚠️ Mình chưa tải được hình ảnh vừa gửi (có thể ảnh quá lớn >10MB hoặc link hết hạn). Bạn gửi lại giúp mình nhé!";
+                        await typingCts.CancelAsync();
+                        try { await typingTask; } catch { /* ignore */ }
+
+                        var (errSentOk, errSentMsg) = config.IsPersonalMode && isGroup
+                            ? await _zaloClient.SendGroupReplyAsync(config.BotToken, incoming.ChatId, incoming.SenderName, quotedPreview: null, dlErrReply, ct)
+                            : await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, dlErrReply, ct);
+
+                        await _db.ChatLogs.InsertOneAsync(new ChatLogModel
+                        {
+                            MessageId = incoming.MessageId,
+                            ChatId = incoming.ChatId,
+                            ChatType = incoming.ChatType,
+                            SenderId = incoming.SenderId,
+                            SenderName = incoming.SenderName,
+                            Question = string.IsNullOrWhiteSpace(cleanQuestion) ? "[Hình ảnh]" : $"[Hình ảnh] {cleanQuestion}",
+                            Reply = errSentOk ? dlErrReply : $"[LỖI GỬI ZALO: {errSentMsg}]\n{dlErrReply}",
+                            MatchedSources = [],
+                            SentImages = [],
+                            UsedAi = false,
+                            AiProvider = "ImageDownloadError",
+                            CreatedAt = DateTime.UtcNow
+                        }, cancellationToken: ct);
+                        return;
+                    }
+
+                    downloadedImage = dl.Bytes;
+                    downloadedMime = dl.MimeType;
+                }
+
+                _logger.LogInformation(
+                    "Nhận tin nhắn Zalo [{ChatType}] từ {Sender} ({Event}): {Question}",
+                    incoming.ChatType,
+                    incoming.SenderName,
+                    isImageEvent ? "IMAGE" : "TEXT",
+                    cleanQuestion);
+
+                aiResult = await _aiReply.GenerateReplyAsync(
+                    cleanQuestion,
+                    incoming.ChatId,
+                    incoming.SenderName,
+                    isGroup,
+                    ct,
+                    isWebTest: false,
+                    senderId: incoming.SenderId,
+                    imageBytes: downloadedImage,
+                    imageMimeType: downloadedMime);
             }
-
-            downloadedImage = dl.Bytes;
-            downloadedMime = dl.MimeType;
+            finally
+            {
+                await typingCts.CancelAsync();
+                try { await typingTask; } catch { /* ignore */ }
+            }
         }
-
-        _logger.LogInformation(
-            "Nhận tin nhắn Zalo [{ChatType}] từ {Sender} ({Event}): {Question}",
-            incoming.ChatType,
-            incoming.SenderName,
-            isImageEvent ? "IMAGE" : "TEXT",
-            cleanQuestion);
-
-        var aiResult = await _aiReply.GenerateReplyAsync(
-            cleanQuestion,
-            incoming.ChatId,
-            incoming.SenderName,
-            isGroup,
-            ct,
-            isWebTest: false,
-            senderId: incoming.SenderId,
-            imageBytes: downloadedImage,
-            imageMimeType: downloadedMime);
 
         bool sentOk;
         string? sendErr;
@@ -1093,6 +1110,29 @@ public partial class ZaloMessageProcessorService
 
         error = "Chưa nhận diện được thời gian. Dùng: <số>p (15p), <số>g (2g), HH:mm (17:00), hoặc HH:mm dd/MM (08:30 15/12).";
         return false;
+    }
+
+    private async Task RunTypingLoopAsync(string botToken, string chatId, CancellationToken ct)
+    {
+        try
+        {
+            for (var i = 0; i < 15 && !ct.IsCancellationRequested; i++)
+            {
+                var ok = await _zaloClient.SendTypingActionAsync(botToken, chatId, ct);
+                if (!ok || ct.IsCancellationRequested)
+                    break;
+
+                await Task.Delay(TimeSpan.FromSeconds(4), ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal cancellation once bot reply is ready
+        }
+        catch
+        {
+            // Typing indicator is best-effort only
+        }
     }
 
     private static void PruneOldIds()
