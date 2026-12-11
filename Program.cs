@@ -145,7 +145,7 @@ app.UseStaticFiles();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", utc = DateTime.UtcNow }));
 
-app.MapGet("/api/video/download/{token}", (string token, VideoDownloadService videoDownload) =>
+app.MapMethods("/api/video/download/{token}", [HttpMethods.Get, HttpMethods.Head], (string token, VideoDownloadService videoDownload) =>
 {
     if (!videoDownload.TryGetCachedVideo(token, out var cached) || cached is null)
         return Results.NotFound(new { message = "Link tải video đã hết hạn (sau 30 phút) hoặc không tồn tại. Vui lòng gửi lại lệnh /taivideo." });
