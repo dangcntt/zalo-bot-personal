@@ -958,6 +958,17 @@ public class BotController : ControllerBase
         job.LastError = dto.Ok ? string.Empty : (dto.Error?.Trim() ?? "AI Coder hoặc dotnet build thất bại.");
         job.UpdatedAtUtc = DateTime.UtcNow;
 
+        if (dto.Ok && job.PullRequestNumber is null && !string.IsNullOrWhiteSpace(config.GitHubToken))
+        {
+            var (prOk, prNum, prUrl, _) = await _githubDev.EnsurePullRequestAsync(config, job, ct);
+            if (prOk && prNum.HasValue)
+            {
+                job.PullRequestNumber = prNum;
+                if (!string.IsNullOrWhiteSpace(prUrl))
+                    job.PullRequestUrl = prUrl;
+            }
+        }
+
         await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
 
         if (!string.IsNullOrWhiteSpace(config.AdminZaloChatId) && !string.IsNullOrWhiteSpace(config.BotToken))

@@ -388,7 +388,12 @@ def main() -> int:
             raise RuntimeError(f"git push that bai: {out_p}")
 
         print("[PR] Creating or reusing Pull Request...")
-        pr_num, pr_url = create_or_get_pr(repo, gh_token, branch_name, job_code, summary, task_prompt)
+        pr_num = None
+        pr_url = ""
+        try:
+            pr_num, pr_url = create_or_get_pr(repo, gh_token, branch_name, job_code, summary, task_prompt)
+        except Exception as pr_ex:
+            print(f"[PR] Skipping Actions-side PR creation ({pr_ex}); branch {branch_name} is pushed and Bot server will open PR.")
 
         cb_payload.update(
             {

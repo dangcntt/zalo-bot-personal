@@ -104,7 +104,7 @@ public class GitHubDevAgentService
         var prUrl = job.PullRequestUrl;
         if (prNumber is null)
         {
-            var (_, foundNum, foundUrl) = await SyncOpenPullRequestAsync(config, job, ct);
+            var (_, foundNum, foundUrl, _) = await EnsurePullRequestAsync(config, job, ct);
             prNumber = foundNum;
             if (!string.IsNullOrWhiteSpace(foundUrl))
                 prUrl = foundUrl;
@@ -112,7 +112,7 @@ public class GitHubDevAgentService
 
         if (prNumber is null)
         {
-            return (false, $"Chưa tìm thấy Pull Request đang mở cho nhánh {job.BranchName} (có thể máy ảo đang build hoặc đã lỗi).", null, null);
+            return (false, $"Chưa tìm thấy hoặc chưa tạo được Pull Request cho nhánh {job.BranchName} (kiểm tra lại nhánh hoặc quyền Pull requests của GitHub Token).", null, null);
         }
 
         try
@@ -227,6 +227,79 @@ public class GitHubDevAgentService
         catch
         {
             return (false, null, null);
+        }
+    }
+
+    public async Task<(bool Ok, int? PrNumber, string? PrUrl, string? Error)> EnsurePullRequestAsync(
+        BotConfigModel config,
+        DevJobModel job,
+        CancellationToken ct = default)
+    {
+        var (found, existingNum, existingUrl) = await SyncOpenPullRequestAsync(config, job, ct);
+        if (found && existingNum.HasValue)
+            return (true, existingNum, existingUrl, null);
+
+        var token = config.GitHubToken?.Trim() ?? string.Empty;
+        var repo = NormalizeRepoSlug(string.IsNullOrWhiteSpace(job.RepoSlug) ? config.GitHubRepo : job.RepoSlug);
+        if (string.IsNullOrWhiteSpace(token) || !repo.Contains('/', StringComparison.Ordinal) || string.IsNullOrWhiteSpace(job.BranchName))
+            return (false, null, null, "Thiếu GitHub Token, Repo hoặc BranchName.");
+
+        try
+        {
+            var titlePrompt = (job.Prompt ?? string.Empty).Trim();
+            if (titlePrompt.Length > 72)
+                titlePrompt = titlePrompt[..72];
+
+            var bodySb = new StringBuilder();
+            bodySb.AppendLine($"## AI Dev Job `{job.JobCode}`");
+            bodySb.AppendLine();
+            bodySb.AppendLine($"**Yêu cầu:** {job.Prompt}");
+            if (!string.IsNullOrWhiteSpace(job.Summary))
+            {
+                bodySb.AppendLine();
+                bodySb.AppendLine($"**Tóm tắt thay đổi:** {job.Summary}");
+            }
+            if (job.ChangedFiles.Count > 0)
+            {
+                bodySb.AppendLine();
+                bodySb.AppendLine("**File thay đổi:** " + string.Join(", ", job.ChangedFiles.Select(f => $"`{f}`")));
+            }
+            bodySb.AppendLine();
+            bodySb.Append($"> Build `dotnet build -c Release` & quét bảo mật đã PASS. Gõ `/duyet {job.JobCode}` trên Zalo hoặc bấm Duyệt trên Dashboard để merge.");
+
+            var payload = new
+            {
+                title = $"feat({job.JobCode}): {titlePrompt}",
+                head = job.BranchName,
+                @base = "main",
+                body = bodySb.ToString()
+            };
+
+            var client = _httpClientFactory.CreateClient("GitHubClient");
+            var url = $"https://api.github.com/repos/{repo}/pulls";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("Authorization", $"Bearer {token}");
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, null, null, $"HTTP {(int)resp.StatusCode}: {ExtractGitHubError(body)}");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var prNum = doc.RootElement.TryGetProperty("number", out var nEl) && nEl.TryGetInt32(out var nVal) ? nVal : (int?)null;
+            var htmlUrl = doc.RootElement.TryGetProperty("html_url", out var uEl) && uEl.ValueKind == JsonValueKind.String
+                ? uEl.GetString()
+                : null;
+            return (prNum.HasValue, prNum, htmlUrl, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, null, ex.Message);
         }
     }
 
