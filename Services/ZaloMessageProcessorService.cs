@@ -14,6 +14,7 @@ public partial class ZaloMessageProcessorService
     private readonly ZaloBotClient _zaloClient;
     private readonly KnowledgeBaseService _kb;
     private readonly GitHubDevAgentService _githubDev;
+    private readonly ExchangeRateService _exchangeRate;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -24,6 +25,7 @@ public partial class ZaloMessageProcessorService
         ZaloBotClient zaloClient,
         KnowledgeBaseService kb,
         GitHubDevAgentService githubDev,
+        ExchangeRateService exchangeRate,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -31,6 +33,7 @@ public partial class ZaloMessageProcessorService
         _zaloClient = zaloClient;
         _kb = kb;
         _githubDev = githubDev;
+        _exchangeRate = exchangeRate;
         _logger = logger;
     }
 
@@ -116,6 +119,15 @@ public partial class ZaloMessageProcessorService
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Không ghi nhận được thông tin người dùng/nhóm vào quota tháng.");
+        }
+
+        if (!isImageEvent && !isFileOrUnsupportedEvent &&
+            (cleanQuestion.Equals("/tygia", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.StartsWith("/tygia ", StringComparison.OrdinalIgnoreCase)))
+        {
+            var ratesText = await _exchangeRate.GetExchangeRatesAsync(ct);
+            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
+            return;
         }
 
         var isAdminSender = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
