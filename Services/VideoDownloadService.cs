@@ -8,6 +8,7 @@ namespace ZaloBotHSCB.Services;
 public partial class VideoDownloadService
 {
     private const string TikWmApiEndpoint = "https://www.tikwm.com/api/";
+    private const string TikMateApiEndpoint = "https://tikmate.app/api/lookup";
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<VideoDownloadService> _logger;
 
@@ -90,6 +91,7 @@ public partial class VideoDownloadService
             return "ℹ️ Nền tảng này chưa được hỗ trợ tải video không logo.\n💡 Hiện hỗ trợ tốt nhất cho link **TikTok** và **Douyin** (VD: `/taivideo https://vt.tiktok.com/...`).";
         }
 
+        // Thử gọi TikWM API chính
         try
         {
             var client = _httpClientFactory.CreateClient("WebReaderClient");
@@ -105,95 +107,80 @@ public partial class VideoDownloadService
             using var res = await client.SendAsync(req, ct);
             var body = await res.Content.ReadAsStringAsync(ct);
 
-            if (!res.IsSuccessStatusCode)
+            if (res.IsSuccessStatusCode && body.TrimStart().StartsWith('{'))
             {
-                _logger.LogWarning("TikWM trả về HTTP {Status} cho URL {Url}", (int)res.StatusCode, uri);
-                return $"⚠️ Máy chủ trích xuất video tạm thời phản hồi lỗi (HTTP {(int)res.StatusCode}). Bạn thử lại sau ít phút nhé!";
-            }
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                var code = root.TryGetProperty("code", out var codeEl) && codeEl.ValueKind == JsonValueKind.Number
+                    ? codeEl.GetInt32()
+                    : -1;
 
-            if (!body.TrimStart().StartsWith('{'))
-            {
-                _logger.LogWarning("TikWM trả về nội dung không phải JSON cho URL {Url}", uri);
-                return "⚠️ Dịch vụ tải video tạm thời bị giới hạn truy cập từ máy chủ đám mây. Bạn vui lòng thử lại sau ít phút.";
-            }
-
-            using var doc = JsonDocument.Parse(body);
-            var root = doc.RootElement;
-            var code = root.TryGetProperty("code", out var codeEl) && codeEl.ValueKind == JsonValueKind.Number
-                ? codeEl.GetInt32()
-                : -1;
-
-            if (code != 0 || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
-            {
-                var apiMsg = root.TryGetProperty("msg", out var msgEl) ? msgEl.GetString() : null;
-                _logger.LogWarning("TikWM code={Code}, msg={Msg} cho URL {Url}", code, apiMsg, uri);
-                return "⚠️ Không thể lấy link tải cho video này (có thể video đang đặt riêng tư, đã bị xóa hoặc hệ thống đang bận).";
-            }
-
-            var title = data.TryGetProperty("title", out var tEl) ? tEl.GetString()?.Trim() : null;
-            var duration = data.TryGetProperty("duration", out var dEl) && dEl.ValueKind == JsonValueKind.Number
-                ? dEl.GetInt32()
-                : 0;
-            string? authorName = null;
-            if (data.TryGetProperty("author", out var aEl) && aEl.ValueKind == JsonValueKind.Object)
-            {
-                authorName = aEl.TryGetProperty("nickname", out var nEl) ? nEl.GetString()?.Trim() : null;
-                if (string.IsNullOrWhiteSpace(authorName))
-                    authorName = aEl.TryGetProperty("unique_id", out var uEl) ? uEl.GetString()?.Trim() : null;
-            }
-
-            var hdUrl = NormalizeTikWmUrl(data.TryGetProperty("hdplay", out var hdEl) ? hdEl.GetString() : null);
-            var sdUrl = NormalizeTikWmUrl(data.TryGetProperty("play", out var playEl) ? playEl.GetString() : null);
-            var musicUrl = NormalizeTikWmUrl(data.TryGetProperty("music", out var mEl) ? mEl.GetString() : null);
-
-            var imageUrls = new List<string>();
-            if (data.TryGetProperty("images", out var imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in imgsEl.EnumerateArray())
+                if (code == 0 && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
                 {
-                    var img = NormalizeTikWmUrl(item.GetString());
-                    if (!string.IsNullOrWhiteSpace(img))
-                        imageUrls.Add(img);
+                    var title = data.TryGetProperty("title", out var tEl) ? tEl.GetString()?.Trim() : null;
+                    var duration = data.TryGetProperty("duration", out var dEl) && dEl.ValueKind == JsonValueKind.Number
+                        ? dEl.GetInt32()
+                        : 0;
+                    string? authorName = null;
+                    if (data.TryGetProperty("author", out var aEl) && aEl.ValueKind == JsonValueKind.Object)
+                    {
+                        authorName = aEl.TryGetProperty("nickname", out var nEl) ? nEl.GetString()?.Trim() : null;
+                        if (string.IsNullOrWhiteSpace(authorName))
+                            authorName = aEl.TryGetProperty("unique_id", out var uEl) ? uEl.GetString()?.Trim() : null;
+                    }
+
+                    var hdUrl = NormalizeTikWmUrl(data.TryGetProperty("hdplay", out var hdEl) ? hdEl.GetString() : null);
+                    var sdUrl = NormalizeTikWmUrl(data.TryGetProperty("play", out var playEl) ? playEl.GetString() : null);
+                    var musicUrl = NormalizeTikWmUrl(data.TryGetProperty("music", out var mEl) ? mEl.GetString() : null);
+
+                    var imageUrls = new List<string>();
+                    if (data.TryGetProperty("images", out var imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in imgsEl.EnumerateArray())
+                        {
+                            var img = NormalizeTikWmUrl(item.GetString());
+                            if (!string.IsNullOrWhiteSpace(img))
+                                imageUrls.Add(img);
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(hdUrl) || !string.IsNullOrWhiteSpace(sdUrl) || imageUrls.Count > 0)
+                    {
+                        var sbOk = new StringBuilder();
+                        sbOk.AppendLine("🎬 ĐÃ TÁCH VIDEO KHÔNG LOGO THÀNH CÔNG!");
+                        if (!string.IsNullOrWhiteSpace(title))
+                        {
+                            var shortTitle = title.Length > 120 ? title[..117].TrimEnd() + "..." : title;
+                            sbOk.AppendLine($"📝 Tiêu đề: {shortTitle}");
+                        }
+                        if (!string.IsNullOrWhiteSpace(authorName))
+                            sbOk.AppendLine($"👤 Tác giả: {authorName}");
+                        if (duration > 0)
+                            sbOk.AppendLine($"⏱️ Thời lượng: {duration / 60:D2}:{duration % 60:D2}");
+
+                        sbOk.AppendLine();
+                        if (!string.IsNullOrWhiteSpace(hdUrl))
+                            sbOk.AppendLine($"🎥 Link tải HD (không logo):\n{hdUrl}");
+                        if (!string.IsNullOrWhiteSpace(sdUrl) && !string.Equals(sdUrl, hdUrl, StringComparison.Ordinal))
+                            sbOk.AppendLine($"📥 Link tải MP4 chuẩn (không logo):\n{sdUrl}");
+
+                        if (imageUrls.Count > 0)
+                        {
+                            sbOk.AppendLine($"🖼️ Bài đăng dạng ảnh ({imageUrls.Count} ảnh):");
+                            foreach (var img in imageUrls.Take(5))
+                                sbOk.AppendLine($"• {img}");
+                            if (imageUrls.Count > 5)
+                                sbOk.AppendLine($"• ... và {imageUrls.Count - 5} ảnh khác");
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(musicUrl))
+                            sbOk.AppendLine($"🎵 Nhạc nền (MP3):\n{musicUrl}");
+
+                        sbOk.Append("💡 Bấm trực tiếp vào link trên để xem hoặc tải về máy.");
+                        return sbOk.ToString();
+                    }
                 }
             }
-
-            if (string.IsNullOrWhiteSpace(hdUrl) && string.IsNullOrWhiteSpace(sdUrl) && imageUrls.Count == 0)
-            {
-                return "⚠️ Video này không trả về tệp phương tiện khả dụng để tải trực tiếp.";
-            }
-
-            var sb = new StringBuilder();
-            sb.AppendLine("🎬 ĐÃ TÁCH VIDEO KHÔNG LOGO THÀNH CÔNG!");
-            if (!string.IsNullOrWhiteSpace(title))
-            {
-                var shortTitle = title.Length > 120 ? title[..117].TrimEnd() + "..." : title;
-                sb.AppendLine($"📝 Tiêu đề: {shortTitle}");
-            }
-            if (!string.IsNullOrWhiteSpace(authorName))
-                sb.AppendLine($"👤 Tác giả: {authorName}");
-            if (duration > 0)
-                sb.AppendLine($"⏱️ Thời lượng: {duration / 60:D2}:{duration % 60:D2}");
-
-            sb.AppendLine();
-            if (!string.IsNullOrWhiteSpace(hdUrl))
-                sb.AppendLine($"🎥 Link tải HD (không logo):\n{hdUrl}");
-            if (!string.IsNullOrWhiteSpace(sdUrl) && !string.Equals(sdUrl, hdUrl, StringComparison.Ordinal))
-                sb.AppendLine($"📥 Link tải MP4 chuẩn (không logo):\n{sdUrl}");
-
-            if (imageUrls.Count > 0)
-            {
-                sb.AppendLine($"🖼️ Bài đăng dạng ảnh ({imageUrls.Count} ảnh):");
-                foreach (var img in imageUrls.Take(5))
-                    sb.AppendLine($"• {img}");
-                if (imageUrls.Count > 5)
-                    sb.AppendLine($"• ... và {imageUrls.Count - 5} ảnh khác");
-            }
-
-            if (!string.IsNullOrWhiteSpace(musicUrl))
-                sb.AppendLine($"🎵 Nhạc nền (MP3):\n{musicUrl}");
-
-            sb.Append("💡 Bấm trực tiếp vào link trên để xem hoặc tải về máy.");
-            return sb.ToString();
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -201,9 +188,50 @@ public partial class VideoDownloadService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Lỗi trích xuất video không logo cho URL: {Url}", rawUrl);
-            return "⚠️ Có lỗi kết nối khi trích xuất video không logo. Vui lòng thử lại sau ít phút.";
+            _logger.LogDebug(ex, "TikWM API gặp sự cố, chuyển sang phương thức dự phòng.");
         }
+
+        // Fallback qua Cobalt API hoặc cơ chế phụ nếu cần
+        try
+        {
+            var client = _httpClientFactory.CreateClient("WebReaderClient");
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.cobalt.tools/api/json");
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+            var payload = JsonSerializer.Serialize(new { url = uri.ToString(), vQuality = "max" });
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+            using var res = await client.SendAsync(req, ct);
+            var body = await res.Content.ReadAsStringAsync(ct);
+            if (res.IsSuccessStatusCode && body.TrimStart().StartsWith('{'))
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                var status = root.TryGetProperty("status", out var stEl) ? stEl.GetString() : null;
+                if (string.Equals(status, "redirect", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "stream", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "picker", StringComparison.OrdinalIgnoreCase))
+                {
+                    var downloadUrl = root.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(downloadUrl))
+                    {
+                        var sb = new StringBuilder();
+                        sb.AppendLine("🎬 ĐÃ TẢI VIDEO THÀNH CÔNG QUA COBALT!");
+                        sb.AppendLine($"🎥 Link tải trực tiếp:\n{downloadUrl}");
+                        sb.Append("💡 Bấm trực tiếp vào link trên để xem hoặc tải về máy.");
+                        return sb.ToString();
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return "⏱️ Quá thời gian chờ máy chủ xử lý video. Bạn vui lòng thử lại nhé!";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Cobalt fallback không thành công.");
+        }
+
+        return "⚠️ Không thể lấy link tải cho video này (có thể video đang đặt riêng tư, đã bị xóa hoặc hệ thống đang bận).";
     }
 
     private static string? NormalizeTikWmUrl(string? raw)
