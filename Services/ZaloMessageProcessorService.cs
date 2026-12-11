@@ -118,18 +118,21 @@ public partial class ZaloMessageProcessorService
         var isAdminSender = !string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
                             string.Equals(incoming.SenderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal);
 
-        // Admin-only group command: /datnhom <Tên nhóm>
-        if (!config.IsPersonalMode && isGroup && isAdminSender &&
+        // Admin-only group command: /datnhom <Tên nhóm> (enabled in both Personal and HSCBCC modes)
+        if (isGroup && isAdminSender &&
             (cleanQuestion.Equals("/datnhom", StringComparison.OrdinalIgnoreCase) ||
              cleanQuestion.StartsWith("/datnhom ", StringComparison.OrdinalIgnoreCase)))
         {
             var newGroupName = cleanQuestion.Length > 8 ? cleanQuestion[8..].Trim() : string.Empty;
             if (string.IsNullOrWhiteSpace(newGroupName))
             {
+                var botTag = !string.IsNullOrWhiteSpace(_zaloClient.CachedBotName)
+                    ? _zaloClient.CachedBotName.Trim()
+                    : (config.IsPersonalMode ? "Bot Của Minh Đăng" : "Bot HSCBCC");
                 await _zaloClient.SendMessageAsync(
                     config.BotToken,
                     incoming.ChatId,
-                    "Cú pháp đặt tên nhóm: @Bot HSCBCC /datnhom <Tên nhóm>\nVí dụ: @Bot HSCBCC /datnhom Nhóm Hỗ trợ Xã Phường",
+                    $"Cú pháp đặt tên nhóm: @{botTag} /datnhom <Tên nhóm>\nVí dụ: @{botTag} /datnhom Full Stack",
                     ct);
             }
             else

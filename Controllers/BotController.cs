@@ -17,6 +17,7 @@ public class BotController : ControllerBase
     private readonly ZaloPollingWorker _pollingWorker;
     private readonly KnowledgeBaseService _kb;
     private readonly IWebHostEnvironment _env;
+    private readonly ILogger<BotController> _logger;
 
     public BotController(
         BotMongoContext db,
@@ -25,7 +26,8 @@ public class BotController : ControllerBase
         ZaloMessageProcessorService processor,
         ZaloPollingWorker pollingWorker,
         KnowledgeBaseService kb,
-        IWebHostEnvironment env)
+        IWebHostEnvironment env,
+        ILogger<BotController> logger)
     {
         _db = db;
         _zaloClient = zaloClient;
@@ -34,6 +36,7 @@ public class BotController : ControllerBase
         _pollingWorker = pollingWorker;
         _kb = kb;
         _env = env;
+        _logger = logger;
     }
 
     [HttpGet("/api/bot/status")]
@@ -826,7 +829,24 @@ public class BotController : ControllerBase
         var incoming = ZaloBotClient.ParseUpdateElement(body);
         if (incoming is not null)
         {
-            await _processor.ProcessIncomingAsync(incoming, ct);
+            // Return 200 OK immediately to Zalo so slow tasks (YouTube/TikTok, /web, image vision)
+            // never get aborted by Zalo's 5-10s webhook timeout.
+            _ = Task.Run(async () =>
+            {
+                using var bgCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                try
+                {
+                    await _processor.ProcessIncomingAsync(incoming, bgCts.Token);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(
+                        ex,
+                        "Lỗi xử lý nền Zalo Webhook (ChatId={ChatId}, MsgId={MsgId}).",
+                        incoming.ChatId,
+                        incoming.MessageId);
+                }
+            });
         }
 
         return Ok(new { ok = true });
