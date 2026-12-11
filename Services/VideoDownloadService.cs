@@ -245,7 +245,8 @@ public partial class VideoDownloadService
                 "--no-warnings",
                 "--no-playlist",
                 "--no-progress",
-                "-f", "best[ext=mp4][format_id!*=download]/best[ext=mp4]/best",
+                "-f", "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[acodec^=mp4a][ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                "--merge-output-format", "mp4",
                 "--max-filesize", "45M",
                 "--socket-timeout", "15",
                 "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -505,7 +506,7 @@ public partial class VideoDownloadService
         ".webm" => "video/webm",
         ".mkv" => "video/x-matroska",
         ".mov" => "video/quicktime",
-        _ => "application/octet-stream"
+        _ => "video/mp4"
     };
 
     private static string? NormalizeTikWmUrl(string? raw)
