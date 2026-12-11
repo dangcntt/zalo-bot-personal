@@ -48,6 +48,13 @@ builder.Services.AddHttpClient("GitHubClient", client =>
     client.DefaultRequestHeaders.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
 });
 
+builder.Services.AddHttpClient("ExchangeRateClient", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+});
+
+builder.Services.AddSingleton<ExchangeRateService>();
 builder.Services.AddSingleton<GitHubDevAgentService>();
 
 builder.Services.AddSingleton<AdminAuthService>();
