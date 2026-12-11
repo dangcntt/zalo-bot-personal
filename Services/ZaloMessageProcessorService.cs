@@ -15,6 +15,7 @@ public partial class ZaloMessageProcessorService
     private readonly KnowledgeBaseService _kb;
     private readonly GitHubDevAgentService _githubDev;
     private readonly ExchangeRateService _exchangeRate;
+    private readonly D103Service _d103Service;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -26,6 +27,7 @@ public partial class ZaloMessageProcessorService
         KnowledgeBaseService kb,
         GitHubDevAgentService githubDev,
         ExchangeRateService exchangeRate,
+        D103Service d103Service,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -34,6 +36,7 @@ public partial class ZaloMessageProcessorService
         _kb = kb;
         _githubDev = githubDev;
         _exchangeRate = exchangeRate;
+        _d103Service = d103Service;
         _logger = logger;
     }
 
@@ -142,6 +145,15 @@ public partial class ZaloMessageProcessorService
         {
             var ratesText = await _exchangeRate.GetExchangeRatesAsync(ct);
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
+            return;
+        }
+
+        if (!isImageEvent && !isFileOrUnsupportedEvent &&
+            (cleanQuestion.Equals("/d103", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.StartsWith("/d103 ", StringComparison.OrdinalIgnoreCase)))
+        {
+            var reply = await _d103Service.ProcessCommandAsync(cleanQuestion, incoming, ct);
+            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, reply, ct);
             return;
         }
 
