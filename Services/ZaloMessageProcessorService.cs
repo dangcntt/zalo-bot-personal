@@ -16,6 +16,7 @@ public partial class ZaloMessageProcessorService
     private readonly GitHubDevAgentService _githubDev;
     private readonly ExchangeRateService _exchangeRate;
     private readonly D103Service _d103Service;
+    private readonly ZaloVideoDownloaderService _videoDownloader;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -28,6 +29,7 @@ public partial class ZaloMessageProcessorService
         GitHubDevAgentService githubDev,
         ExchangeRateService exchangeRate,
         D103Service d103Service,
+        ZaloVideoDownloaderService videoDownloader,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -37,6 +39,7 @@ public partial class ZaloMessageProcessorService
         _githubDev = githubDev;
         _exchangeRate = exchangeRate;
         _d103Service = d103Service;
+        _videoDownloader = videoDownloader;
         _logger = logger;
     }
 
@@ -146,6 +149,22 @@ public partial class ZaloMessageProcessorService
             var ratesText = await _exchangeRate.GetExchangeRatesAsync(ct);
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
             return;
+        }
+
+        if (!isImageEvent && !isFileOrUnsupportedEvent)
+        {
+            var (videoOk, videoLink, videoTitle, videoErr) = await _videoDownloader.GetNoWatermarkVideoAsync(cleanQuestion, ct);
+            if (videoOk)
+            {
+                var videoMsg = $"🎬 **{videoTitle}**\n\n🔗 Link tải video không logo:\n{videoLink}\n\n(Link có hiệu lực trong thời gian ngắn)";
+                await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, videoMsg, ct);
+                return;
+            }
+            else if (!string.IsNullOrEmpty(videoErr))
+            {
+                await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, "⚠️ " + videoErr, ct);
+                return;
+            }
         }
 
         if (!isImageEvent && !isFileOrUnsupportedEvent &&
