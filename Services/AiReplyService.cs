@@ -1122,8 +1122,8 @@ public partial class AiReplyService
         if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/taivideo", "/dl"], out var dlMatched, out var dlBody) && dlMatched)
         {
             var dlReply = _videoDownloadService.TryExtractVideoUrl(dlBody, out var foundVideoUrl)
-                ? await _videoDownloadService.ProcessVideoDownloadAsync(foundVideoUrl, ct)
-                : "🎬 Cú pháp tải video không logo:\n/taivideo <link video TikTok/Douyin>\n\nVí dụ:\n• /taivideo https://vt.tiktok.com/...\n• /dl https://www.tiktok.com/@user/video/...\n\n💡 Muốn tóm tắt nội dung video (YouTube/TikTok), hãy dùng /tomtat <link> nhé!";
+                ? await _videoDownloadService.ProcessVideoDownloadAsync(foundVideoUrl, config.PublicBaseUrl, ct)
+                : "🎬 Cú pháp tải video không logo:\n/taivideo <link video TikTok/Douyin/Facebook/Instagram/YouTube Shorts>\n\nVí dụ:\n• /taivideo https://vt.tiktok.com/...\n• /dl https://www.tiktok.com/@user/video/...\n\n💡 Muốn tóm tắt nội dung video (YouTube/TikTok), hãy dùng /tomtat <link> nhé!";
 
             return new AiReplyResultDto
             {
@@ -1794,7 +1794,7 @@ public partial class AiReplyService
             ✍️ Tiện ích nhanh & Hệ thống:
             • /soan <ý chính> — Soạn nhanh tin nhắn Zalo / email / thông báo
             • /dich <nội dung> — Dịch nhanh Anh ↔ Việt chuẩn thuật ngữ
-            • /taivideo <link> — Tải video không logo (TikTok, Douyin) kèm link tải trực tiếp
+            • /taivideo <link> — Tải video không logo (TikTok, Douyin, Facebook, Instagram, YouTube Shorts) kèm link tải MP4 trực tiếp
             • /tygia — Tra cứu tỷ giá ngoại tệ Vietcombank mới nhất
             • /gopy <ý tưởng> — Góp ý tính năng mới cho Bot (chờ chủ sở hữu duyệt)
             • /clear hoặc /moi — Mở mạch hội thoại mới | /mach — Xem mạch đang nhớ | /myid — Xem mã Zalo Chat ID

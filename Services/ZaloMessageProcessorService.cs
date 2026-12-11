@@ -17,7 +17,6 @@ public partial class ZaloMessageProcessorService
     private readonly ExchangeRateService _exchangeRate;
     private readonly D103Service _d103Service;
     private readonly DeployResultNotificationService _deployNotify;
-    private readonly VideoDownloadService _videoDownload;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -31,7 +30,6 @@ public partial class ZaloMessageProcessorService
         ExchangeRateService exchangeRate,
         D103Service d103Service,
         DeployResultNotificationService deployNotify,
-        VideoDownloadService videoDownload,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -42,7 +40,6 @@ public partial class ZaloMessageProcessorService
         _exchangeRate = exchangeRate;
         _d103Service = d103Service;
         _deployNotify = deployNotify;
-        _videoDownload = videoDownload;
         _logger = logger;
     }
 
@@ -151,36 +148,6 @@ public partial class ZaloMessageProcessorService
         {
             var ratesText = await _exchangeRate.GetExchangeRatesAsync(ct);
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
-            return;
-        }
-
-        if (!isImageEvent && !isFileOrUnsupportedEvent &&
-            (cleanQuestion.Equals("/taivideo", StringComparison.OrdinalIgnoreCase) ||
-             cleanQuestion.StartsWith("/taivideo ", StringComparison.OrdinalIgnoreCase)))
-        {
-            var rawUrl = cleanQuestion.Length > 9 ? cleanQuestion[9..].Trim() : string.Empty;
-            if (string.IsNullOrWhiteSpace(rawUrl))
-            {
-                if (!_videoDownload.TryExtractVideoUrl(cleanQuestion, out rawUrl))
-                {
-                    await _zaloClient.SendMessageAsync(
-                        config.BotToken,
-                        incoming.ChatId,
-                        "💡 Cú pháp tải video TikTok / Douyin không logo:\n/taivideo <link_video>\nVí dụ: /taivideo https://vt.tiktok.com/...",
-                        ct);
-                    return;
-                }
-            }
-            else
-            {
-                if (_videoDownload.TryExtractVideoUrl(rawUrl, out var extractedUrl))
-                {
-                    rawUrl = extractedUrl;
-                }
-            }
-
-            var videoReply = await _videoDownload.ProcessVideoDownloadAsync(rawUrl, ct);
-            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, videoReply, ct);
             return;
         }
 

@@ -104,8 +104,10 @@ app.Use(async (context, next) =>
                              path.Equals("/api/zalo/webhook", StringComparison.OrdinalIgnoreCase);
         var allowedDevCallback = HttpMethods.IsPost(method) &&
                                  path.Equals("/api/bot/dev-jobs/callback", StringComparison.OrdinalIgnoreCase);
+        var allowedVideoDownload = (HttpMethods.IsGet(method) || HttpMethods.IsHead(method)) &&
+                                   path.StartsWith("/api/video/download/", StringComparison.OrdinalIgnoreCase);
 
-        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook && !allowedDevCallback)
+        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook && !allowedDevCallback && !allowedVideoDownload)
         {
             var authService = context.RequestServices.GetRequiredService<AdminAuthService>();
             var adminPassword = authService.GetConfiguredPassword(app.Configuration);
@@ -142,6 +144,14 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", utc = DateTime.UtcNow }));
+
+app.MapGet("/api/video/download/{token}", (string token, VideoDownloadService videoDownload) =>
+{
+    if (!videoDownload.TryGetCachedVideo(token, out var cached) || cached is null)
+        return Results.NotFound(new { message = "Link tải video đã hết hạn (sau 30 phút) hoặc không tồn tại. Vui lòng gửi lại lệnh /taivideo." });
+
+    return Results.File(cached.FilePath, cached.ContentType, cached.FileName, enableRangeProcessing: true);
+});
 
 app.MapControllers();
 
