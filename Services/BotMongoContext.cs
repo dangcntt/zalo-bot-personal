@@ -6,6 +6,14 @@ namespace ZaloBotHSCB.Services;
 
 public class BotMongoContext
 {
+    private static readonly HashSet<string> BrokenGeminiModels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-4-argon",
+        "gemini-4-hydrogen"
+    };
+
     private readonly IMongoDatabase _database;
     private readonly IConfiguration _configuration;
     private readonly ILogger<BotMongoContext> _logger;
@@ -126,9 +134,9 @@ public class BotMongoContext
                 existing.GeminiApiKey = envGeminiKey;
                 changed = true;
             }
-            if (string.IsNullOrWhiteSpace(existing.GeminiModel))
+            if (string.IsNullOrWhiteSpace(existing.GeminiModel) || BrokenGeminiModels.Contains(existing.GeminiModel.Trim()))
             {
-                existing.GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel;
+                existing.GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? BotConfigModel.DefaultGeminiModel : envGeminiModel;
                 changed = true;
             }
             if (string.IsNullOrWhiteSpace(existing.OpenRouterApiKey) && !string.IsNullOrWhiteSpace(envOpenRouterKey))
@@ -192,7 +200,7 @@ public class BotMongoContext
             AutoQuotaSaver = envAutoQuotaSaver,
             BotToken = envBotToken,
             GeminiApiKey = envGeminiKey,
-            GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? "gemini-2.5-flash" : envGeminiModel,
+            GeminiModel = string.IsNullOrWhiteSpace(envGeminiModel) ? BotConfigModel.DefaultGeminiModel : envGeminiModel,
             OpenRouterApiKey = envOpenRouterKey,
             OpenRouterModel = string.IsNullOrWhiteSpace(envOpenRouterModel) ? "openrouter/free" : envOpenRouterModel,
             AiPrimaryProvider = string.Equals(envAiPrimaryProvider, BotConfigModel.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)

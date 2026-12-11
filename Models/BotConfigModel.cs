@@ -46,7 +46,9 @@ public class BotConfigModel
 
     public string GeminiApiKey { get; set; } = string.Empty;
 
-    public string GeminiModel { get; set; } = "gemini-2.5-flash";
+    public const string DefaultGeminiModel = "gemini-3.6-flash";
+
+    public string GeminiModel { get; set; } = DefaultGeminiModel;
 
     public string OpenRouterApiKey { get; set; } = string.Empty;
 

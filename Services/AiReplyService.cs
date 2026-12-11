@@ -211,7 +211,7 @@ public partial class AiReplyService
 
         var maskedQuestionForAi = MaskSensitivePii(cleanQuestion);
 
-        // Try configured Gemini model with automatic hot-fallback to gemini-2.5-flash-lite
+        // Try configured Gemini model with automatic 4-tier verified free hot-fallback
         if (!string.IsNullOrWhiteSpace(config.GeminiApiKey))
         {
             var (geminiOk, aiText, usedModel, usedFallback, errorDetail) =
@@ -338,6 +338,56 @@ public partial class AiReplyService
         return result;
     }
 
+    private static readonly string[] VerifiedFreeGeminiChain =
+    [
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash"
+    ];
+
+    private static readonly string[] GoogleSearchGeminiChain =
+    [
+        "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash"
+    ];
+
+    private static readonly string[] ExcludedGeminiModelTokens =
+    [
+        "embedding", "aqa", "imagen", "veo", "tts", "transcribe", "audio",
+        "robotics", "computer-use", "deep-research", "image", "nano-banana",
+        "omni", "pro", "live", "antigravity", "lyria", "decision", "genie", "customtools"
+    ];
+
+    private static readonly HashSet<string> ExcludedGeminiModelIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-4-argon",
+        "gemini-4-hydrogen",
+        "gemini-2.0-flash"
+    };
+
+    private static List<string> BuildGeminiFallbackChain(string? configuredModel, bool enableGoogleSearch = false)
+    {
+        if (enableGoogleSearch)
+            return [.. GoogleSearchGeminiChain];
+
+        var primaryModel = string.IsNullOrWhiteSpace(configuredModel)
+            ? BotConfigModel.DefaultGeminiModel
+            : configuredModel.Trim();
+
+        var chain = new List<string> { primaryModel };
+        foreach (var fallback in VerifiedFreeGeminiChain)
+        {
+            if (!chain.Contains(fallback, StringComparer.OrdinalIgnoreCase))
+                chain.Add(fallback);
+        }
+
+        return chain;
+    }
+
     private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, string? ErrorDetail)> CallGeminiWithFallbackAsync(
         BotConfigModel config,
         string question,
@@ -346,12 +396,7 @@ public partial class AiReplyService
         bool hasGuideImages,
         CancellationToken ct)
     {
-        var primaryModel = string.IsNullOrWhiteSpace(config.GeminiModel)
-            ? "gemini-2.5-flash"
-            : config.GeminiModel.Trim();
-        var fallbackModel = primaryModel.Equals("gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase)
-            ? "gemini-2.5-flash"
-            : "gemini-2.5-flash-lite";
+        var candidateModels = BuildGeminiFallbackChain(config.GeminiModel);
 
         var contextBuilder = new StringBuilder();
         if (hits.Count == 0)
@@ -426,32 +471,36 @@ public partial class AiReplyService
             }
         };
 
-        var primaryRes = await CallGeminiSingleModelAsync(config, primaryModel, payload, ct);
-        if (primaryRes.Ok && !string.IsNullOrWhiteSpace(primaryRes.Text))
-            return (true, primaryRes.Text, primaryModel, false, null);
+        var errors = new List<string>();
+        for (var i = 0; i < candidateModels.Count; i++)
+        {
+            var model = candidateModels[i];
+            var res = await CallGeminiSingleModelAsync(config, model, payload, ct);
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.Text))
+                return (true, res.Text, model, i > 0, null);
 
-        var shouldRetryWithFallback = primaryRes.StatusCode == 0 ||
-                                      primaryRes.StatusCode == 404 ||
-                                      primaryRes.StatusCode == 429 ||
-                                      primaryRes.StatusCode >= 500 ||
-                                      string.IsNullOrWhiteSpace(primaryRes.Text);
+            errors.Add($"{model}: {res.Error ?? "empty"}");
+            var shouldRetryWithFallback = res.StatusCode == 0 ||
+                                          res.StatusCode == 404 ||
+                                          res.StatusCode == 429 ||
+                                          res.StatusCode >= 500 ||
+                                          string.IsNullOrWhiteSpace(res.Text);
 
-        if (!shouldRetryWithFallback)
-            return (false, string.Empty, primaryModel, false, primaryRes.Error);
+            if (!shouldRetryWithFallback)
+                break;
 
-        _logger.LogWarning(
-            "Model chính {Primary} trả về HTTP {Code} ({Err}), tự động chuyển nóng sang model dự phòng {Fallback}...",
-            primaryModel,
-            primaryRes.StatusCode,
-            primaryRes.Error ?? "empty",
-            fallbackModel);
+            if (i < candidateModels.Count - 1)
+            {
+                _logger.LogWarning(
+                    "Model {Current} trả về HTTP {Code} ({Err}), tự động chuyển nóng sang model dự phòng {Next}...",
+                    model,
+                    res.StatusCode,
+                    res.Error ?? "empty",
+                    candidateModels[i + 1]);
+            }
+        }
 
-        var fallbackRes = await CallGeminiSingleModelAsync(config, fallbackModel, payload, ct);
-        if (fallbackRes.Ok && !string.IsNullOrWhiteSpace(fallbackRes.Text))
-            return (true, fallbackRes.Text, fallbackModel, true, null);
-
-        var combinedError = $"{primaryModel}: {primaryRes.Error ?? "empty"} | {fallbackModel}: {fallbackRes.Error ?? "empty"}";
-        return (false, string.Empty, primaryModel, false, combinedError);
+        return (false, string.Empty, candidateModels[0], false, string.Join(" | ", errors));
     }
 
     private async Task<(bool Ok, int StatusCode, string Text, string? Error)> CallGeminiSingleModelAsync(
@@ -1718,21 +1767,7 @@ public partial class AiReplyService
         bool enableGoogleSearch,
         CancellationToken ct)
     {
-        var primaryModel = string.IsNullOrWhiteSpace(config.GeminiModel)
-            ? "gemini-2.5-flash"
-            : config.GeminiModel.Trim();
-
-        var candidateModels = enableGoogleSearch
-            ? new List<string> { "gemini-2.5-flash" }
-            : new List<string> { primaryModel };
-
-        if (!enableGoogleSearch)
-        {
-            if (!candidateModels.Contains("gemini-2.5-flash", StringComparer.OrdinalIgnoreCase))
-                candidateModels.Add("gemini-2.5-flash");
-            if (!candidateModels.Contains("gemini-2.5-flash-lite", StringComparer.OrdinalIgnoreCase))
-                candidateModels.Add("gemini-2.5-flash-lite");
-        }
+        var candidateModels = BuildGeminiFallbackChain(config.GeminiModel, enableGoogleSearch);
 
         var systemPrompt = BuildPersonalSystemPrompt(config, senderName, senderId);
 
@@ -1850,18 +1885,14 @@ public partial class AiReplyService
                         ? rawName["models/".Length..]
                         : rawName;
 
-                    if (!id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase))
+                    if (!id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) ||
+                        !id.Contains("flash", StringComparison.OrdinalIgnoreCase))
+                    {
                         continue;
+                    }
 
-                    if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("aqa", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("imagen", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("veo", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("tts", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("audio", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("robotics", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("computer-use", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("deep-research", StringComparison.OrdinalIgnoreCase))
+                    if (ExcludedGeminiModelIds.Contains(id) ||
+                        ExcludedGeminiModelTokens.Any(tok => id.Contains(tok, StringComparison.OrdinalIgnoreCase)))
                     {
                         continue;
                     }
@@ -1883,9 +1914,10 @@ public partial class AiReplyService
                     if (!supportsGenerate)
                         continue;
 
-                    var displayName = item.TryGetProperty("displayName", out var dnEl) && dnEl.ValueKind == JsonValueKind.String
+                    var rawDisplayName = item.TryGetProperty("displayName", out var dnEl) && dnEl.ValueKind == JsonValueKind.String
                         ? dnEl.GetString() ?? id
                         : id;
+                    var displayName = FormatFriendlyModelDisplayName(id, rawDisplayName);
                     var description = item.TryGetProperty("description", out var descEl) && descEl.ValueKind == JsonValueKind.String
                         ? Truncate(descEl.GetString() ?? string.Empty, 120)
                         : string.Empty;
@@ -1989,12 +2021,42 @@ public partial class AiReplyService
         }
     }
 
+    private static string FormatFriendlyModelDisplayName(string id, string rawDisplayName)
+    {
+        if (id.Equals("gemini-3.6-flash", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 3.6 Flash ⭐ Mới nhất & Nhanh (~1.1s · Free)";
+        if (id.Equals("gemini-3.5-flash", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 3.5 Flash ⚡ Siêu nhanh (~1.0s · Free)";
+        if (id.Equals("gemini-3.5-flash-lite", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 3.5 Flash-Lite 🪶 Siêu nhẹ & Quota cao (Free)";
+        if (id.Equals("gemini-3-flash-preview", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 3 Flash Preview 🚀 Nhanh (~1.3s · Free)";
+        if (id.Equals("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 2.5 Flash 🛡️ Ổn định cổ điển (Free)";
+        if (id.Equals("gemini-3.1-flash-lite", StringComparison.OrdinalIgnoreCase))
+            return "Gemini 3.1 Flash-Lite (Free dự phòng)";
+
+        if (id.Contains("3.7", StringComparison.OrdinalIgnoreCase) ||
+            id.Contains("3.8", StringComparison.OrdinalIgnoreCase) ||
+            id.Contains("latest", StringComparison.OrdinalIgnoreCase) ||
+            id.Contains("preview", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{rawDisplayName} (Thử nghiệm)";
+        }
+
+        return rawDisplayName;
+    }
+
     private static int GetModelSortPriority(string modelId)
     {
-        if (modelId.Equals("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase)) return 0;
-        if (modelId.Equals("gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase)) return 1;
-        if (modelId.Contains("flash", StringComparison.OrdinalIgnoreCase)) return 2;
-        return 3;
+        if (modelId.Equals("gemini-3.6-flash", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (modelId.Equals("gemini-3.5-flash", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (modelId.Equals("gemini-3.5-flash-lite", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (modelId.Equals("gemini-3-flash-preview", StringComparison.OrdinalIgnoreCase)) return 3;
+        if (modelId.Equals("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase)) return 4;
+        if (modelId.Equals("gemini-3.1-flash-lite", StringComparison.OrdinalIgnoreCase)) return 5;
+        if (modelId.Equals("gemini-3.1-flash-lite-preview", StringComparison.OrdinalIgnoreCase)) return 6;
+        return 7;
     }
 
     private static string FormatPersonalReply(string raw)
