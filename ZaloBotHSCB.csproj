@@ -13,4 +13,8 @@
     <PackageReference Include="PdfPig" Version="0.1.9" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="CliWrap" Version="3.6.6" />
+  </ItemGroup>
+
 </Project>

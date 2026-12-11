@@ -37,6 +37,44 @@ public partial class VideoDownloadService
             return "⚠️ Đường dẫn video không hợp lệ. Vui lòng gửi đúng link dạng https://...";
 
         var host = uri.Host.ToLowerInvariant();
+        
+        // Sử dụng yt-dlp nếu có thể cho các nền tảng
+        try
+        {
+            var stdOutBuffer = new System.Text.StringBuilder();
+            var stdErrBuffer = new System.Text.StringBuilder();
+
+            var result = await CliWrap.Cli.Wrap("yt-dlp")
+                .WithArguments(new[] { "--get-url", "--get-title", "--get-duration", "--no-warnings", uri.ToString() })
+                .WithStandardOutputPipe(CliWrap.PipeTarget.ToStringBuilder(stdOutBuffer))
+                .WithStandardErrorPipe(CliWrap.PipeTarget.ToStringBuilder(stdErrBuffer))
+                .WithValidation(CliWrap.CommandResultValidation.None)
+                .ExecuteAsync(ct);
+
+            if (result.ExitCode == 0 && stdOutBuffer.Length > 0)
+            {
+                var lines = stdOutBuffer.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length > 0)
+                {
+                    var title = lines[0].Trim();
+                    var downloadUrl = lines.Length > 1 ? lines[lines.Length - 1].Trim() : lines[0].Trim();
+
+                    var sb = new StringBuilder();
+                    sb.AppendLine("🎬 ĐÃ TẢI/TRÍCH XUẤT VIDEO QUA YT-DLP THÀNH CÔNG!");
+                    if (!string.IsNullOrWhiteSpace(title) && !title.StartsWith("http"))
+                        sb.AppendLine($"📝 Tiêu đề: {title}");
+                    sb.AppendLine();
+                    sb.AppendLine($"🎥 Link tải video trực tiếp:\n{downloadUrl}");
+                    sb.Append("💡 Bấm trực tiếp vào link trên để xem hoặc tải về máy.");
+                    return sb.ToString();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "yt-dlp không khả dụng hoặc gặp lỗi, fallback sang API thông thường.");
+        }
+
         if (host.Contains("youtube.com") || host.Contains("youtu.be"))
         {
             return "ℹ️ Lệnh /taivideo hiện chuyên hỗ trợ tải video **không logo** cho **TikTok và Douyin**.\n💡 Với link YouTube, bạn hãy dùng lệnh `/tomtat " + rawUrl + "` để tóm tắt nội dung nhé!";
