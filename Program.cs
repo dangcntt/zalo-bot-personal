@@ -58,6 +58,7 @@ builder.Services.AddSingleton<ExchangeRateService>();
 builder.Services.AddSingleton<GitHubDevAgentService>();
 builder.Services.AddSingleton<D103Service>();
 builder.Services.AddSingleton<DeployResultNotificationService>();
+builder.Services.AddSingleton<VideoDownloadService>();
 
 builder.Services.AddSingleton<AdminAuthService>();
 builder.Services.AddSingleton<WebPageReaderService>();
