@@ -57,6 +57,7 @@ builder.Services.AddHttpClient("ExchangeRateClient", client =>
 builder.Services.AddSingleton<ExchangeRateService>();
 builder.Services.AddSingleton<GitHubDevAgentService>();
 builder.Services.AddSingleton<D103Service>();
+builder.Services.AddSingleton<DeployResultNotificationService>();
 
 builder.Services.AddSingleton<AdminAuthService>();
 builder.Services.AddSingleton<WebPageReaderService>();

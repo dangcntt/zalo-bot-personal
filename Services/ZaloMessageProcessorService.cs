@@ -16,6 +16,7 @@ public partial class ZaloMessageProcessorService
     private readonly GitHubDevAgentService _githubDev;
     private readonly ExchangeRateService _exchangeRate;
     private readonly D103Service _d103Service;
+    private readonly DeployResultNotificationService _deployNotify;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -28,6 +29,7 @@ public partial class ZaloMessageProcessorService
         GitHubDevAgentService githubDev,
         ExchangeRateService exchangeRate,
         D103Service d103Service,
+        DeployResultNotificationService deployNotify,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -37,6 +39,7 @@ public partial class ZaloMessageProcessorService
         _githubDev = githubDev;
         _exchangeRate = exchangeRate;
         _d103Service = d103Service;
+        _deployNotify = deployNotify;
         _logger = logger;
     }
 
@@ -1271,7 +1274,7 @@ public partial class ZaloMessageProcessorService
                     CancellationToken.None);
             }
 
-            return $"✅ {msg}";
+            return _deployNotify.BuildSuccessMessage(job, config);
         }
 
         if (isCancelCmd)
