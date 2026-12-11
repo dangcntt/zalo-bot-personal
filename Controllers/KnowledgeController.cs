@@ -95,6 +95,34 @@ public class KnowledgeController : ControllerBase
         return Ok(new { message = "Đã xóa tài liệu và toàn bộ đoạn kiến thức liên quan." });
     }
 
+    [HttpPost("learn")]
+    public async Task<IActionResult> Learn([FromBody] LearnQaDto dto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Question) || string.IsNullOrWhiteSpace(dto.Answer))
+            return BadRequest(new { message = "Vui lòng nhập đầy đủ câu hỏi và câu trả lời." });
+
+        await _kb.AppendLearnedQaAsync(dto.Question, dto.Answer, ct);
+        return Ok(new { message = "Đã lưu thành công câu hỏi và câu trả lời vào kho tri thức DB." });
+    }
+
+    [HttpGet("search")]
+    public async Task<IActionResult> Search([FromQuery] string q, [FromQuery] int top = 3, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(q))
+            return BadRequest(new { message = "Từ khóa tìm kiếm không được để trống." });
+
+        var hits = await _kb.SearchAsync(q, top, ct);
+        var context = await _kb.BuildKnowledgeContextAsync(q, top, ct);
+
+        return Ok(new
+        {
+            query = q,
+            totalHits = hits.Count,
+            hits,
+            formattedContext = context
+        });
+    }
+
     [HttpGet("backup-zip")]
     public IActionResult DownloadBackupZip()
     {
@@ -102,4 +130,10 @@ public class KnowledgeController : ControllerBase
         var fileName = $"ZaloBotHSCB_Backup_{DateTime.UtcNow.AddHours(7):yyyyMMdd_HHmm}.zip";
         return File(bytes, "application/zip", fileName);
     }
+}
+
+public class LearnQaDto
+{
+    public string Question { get; set; } = string.Empty;
+    public string Answer { get; set; } = string.Empty;
 }

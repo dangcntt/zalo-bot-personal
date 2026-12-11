@@ -422,6 +422,24 @@ public class KnowledgeBaseService
             .ToList();
     }
 
+    public async Task<string> BuildKnowledgeContextAsync(string query, int topK = 3, CancellationToken ct = default)
+    {
+        var hits = await SearchAsync(query, topK, ct);
+        if (hits.Count == 0)
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("=== TRI THỨC LIÊN QUAN TÌM THẤY TRONG CƠ SỞ DỮ LIỆU ===");
+        foreach (var hit in hits)
+        {
+            var chunk = hit.Chunk;
+            sb.AppendLine($"[Nguồn: {chunk.DocumentName} | Tiêu đề/Câu hỏi: {chunk.SectionTitle} | Điểm khớp: {hit.Score}]");
+            sb.AppendLine(chunk.Content);
+            sb.AppendLine("---");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
     private static bool ContainsWord(string haystack, string needle)
     {
         if (string.IsNullOrEmpty(haystack) || string.IsNullOrEmpty(needle))
