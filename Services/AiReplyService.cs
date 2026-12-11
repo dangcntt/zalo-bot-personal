@@ -1774,6 +1774,7 @@ public partial class AiReplyService
             ✍️ Tiện ích nhanh & Hệ thống:
             • /soan <ý chính> — Soạn nhanh tin nhắn Zalo / email / thông báo
             • /dich <nội dung> — Dịch nhanh Anh ↔ Việt chuẩn thuật ngữ
+            • /gopy <ý tưởng> — Góp ý tính năng mới cho Bot (chờ chủ sở hữu duyệt)
             • /clear hoặc /moi — Mở mạch hội thoại mới | /mach — Xem mạch đang nhớ | /myid — Xem mã Zalo Chat ID
             """.Replace("\r\n", "\n");
     }

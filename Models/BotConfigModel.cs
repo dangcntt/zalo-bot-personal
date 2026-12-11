@@ -78,6 +78,10 @@ public class BotConfigModel
 
     public bool EnableAdminEscalation { get; set; } = true;
 
+    public string GitHubToken { get; set; } = string.Empty;
+
+    public string GitHubRepo { get; set; } = "dangcntt/zalo-bot-personal";
+
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public const string DefaultSystemPrompt =

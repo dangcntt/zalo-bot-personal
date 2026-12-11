@@ -40,6 +40,16 @@ builder.Services.AddHttpClient("WebReaderClient", client =>
     AllowAutoRedirect = true
 });
 
+builder.Services.AddHttpClient("GitHubClient", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ZaloBotPersonal-DevAgent");
+    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+    client.DefaultRequestHeaders.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+});
+
+builder.Services.AddSingleton<GitHubDevAgentService>();
+
 builder.Services.AddSingleton<AdminAuthService>();
 builder.Services.AddSingleton<WebPageReaderService>();
 builder.Services.AddSingleton<BotMongoContext>();
@@ -82,8 +92,10 @@ app.Use(async (context, next) =>
                                    path.StartsWith("/api/quick-reply/", StringComparison.OrdinalIgnoreCase);
         var allowedWebhook = HttpMethods.IsPost(method) &&
                              path.Equals("/api/zalo/webhook", StringComparison.OrdinalIgnoreCase);
+        var allowedDevCallback = HttpMethods.IsPost(method) &&
+                                 path.Equals("/api/bot/dev-jobs/callback", StringComparison.OrdinalIgnoreCase);
 
-        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook)
+        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook && !allowedDevCallback)
         {
             var authService = context.RequestServices.GetRequiredService<AdminAuthService>();
             var adminPassword = authService.GetConfiguredPassword(app.Configuration);

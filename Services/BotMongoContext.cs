@@ -28,6 +28,7 @@ public class BotMongoContext
     public IMongoCollection<ReminderModel> Reminders { get; }
     public IMongoCollection<PersonalNoteModel> Notes { get; }
     public IMongoCollection<ChatSessionModel> ChatSessions { get; }
+    public IMongoCollection<DevJobModel> DevJobs { get; }
 
     public BotMongoContext(IConfiguration configuration, ILogger<BotMongoContext> logger)
     {
@@ -50,6 +51,7 @@ public class BotMongoContext
         Reminders = _database.GetCollection<ReminderModel>("ZALO_REMINDERS");
         Notes = _database.GetCollection<PersonalNoteModel>("ZALO_NOTES");
         ChatSessions = _database.GetCollection<ChatSessionModel>("ZALO_CHAT_SESSIONS");
+        DevJobs = _database.GetCollection<DevJobModel>("ZALO_DEV_JOBS");
 
         EnsureIndexes();
     }
@@ -93,6 +95,14 @@ public class BotMongoContext
             ChatSessions.Indexes.CreateOne(
                 new CreateIndexModel<ChatSessionModel>(
                     Builders<ChatSessionModel>.IndexKeys.Descending(x => x.UpdatedAtUtc)));
+
+            DevJobs.Indexes.CreateOne(
+                new CreateIndexModel<DevJobModel>(
+                    Builders<DevJobModel>.IndexKeys.Ascending(x => x.JobCode)));
+
+            DevJobs.Indexes.CreateOne(
+                new CreateIndexModel<DevJobModel>(
+                    Builders<DevJobModel>.IndexKeys.Descending(x => x.UpdatedAtUtc)));
         }
         catch (Exception ex)
         {
@@ -123,6 +133,8 @@ public class BotMongoContext
             : BotConfigModel.ModeHscbcc;
         var envAllowedChatIds = _configuration["ZaloBot:AllowedChatIds"]?.Trim() ?? string.Empty;
         var envAutoQuotaSaver = _configuration.GetValue<bool?>("ZaloBot:AutoQuotaSaver") ?? true;
+        var envGitHubToken = _configuration["ZaloBot:GitHubToken"]?.Trim() ?? string.Empty;
+        var envGitHubRepo = _configuration["ZaloBot:GitHubRepo"]?.Trim();
         var envEnableSendPhotos = _configuration.GetValue<bool?>("ZaloBot:EnableSendPhotos");
         var envEnableAdminEscalation = _configuration.GetValue<bool?>("ZaloBot:EnableAdminEscalation");
 
@@ -187,6 +199,16 @@ public class BotMongoContext
                 existing.BotMode = envBotMode;
                 changed = true;
             }
+            if (string.IsNullOrWhiteSpace(existing.GitHubToken) && !string.IsNullOrWhiteSpace(envGitHubToken))
+            {
+                existing.GitHubToken = envGitHubToken;
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(existing.GitHubRepo))
+            {
+                existing.GitHubRepo = string.IsNullOrWhiteSpace(envGitHubRepo) ? "dangcntt/zalo-bot-personal" : envGitHubRepo;
+                changed = true;
+            }
 
             if (changed)
             {
@@ -224,6 +246,8 @@ public class BotMongoContext
                 : BotConfigModel.DefaultFallbackMessage,
             EnableSendPhotos = envEnableSendPhotos ?? !isPersonal,
             EnableAdminEscalation = envEnableAdminEscalation ?? !isPersonal,
+            GitHubToken = envGitHubToken,
+            GitHubRepo = string.IsNullOrWhiteSpace(envGitHubRepo) ? "dangcntt/zalo-bot-personal" : envGitHubRepo,
             UpdatedAt = DateTime.UtcNow
         };
 
@@ -479,6 +503,7 @@ public class BotMongoContext
         [
             "ZALO_CHAT_LOGS",
             "ZALO_CHAT_SESSIONS",
+            "ZALO_DEV_JOBS",
             "ZALO_REMINDERS",
             "ZALO_NOTES",
             "BOT_CONFIG",
@@ -731,6 +756,7 @@ public class BotMongoContext
     {
         "ZALO_CHAT_LOGS" => "Nhật ký tin nhắn Zalo",
         "ZALO_CHAT_SESSIONS" => "Phiên nhớ ngữ cảnh từng người",
+        "ZALO_DEV_JOBS" => "Kho đề xuất & AI Dev Jobs",
         "ZALO_REMINDERS" => "Lịch nhắc việc (/nhac)",
         "ZALO_NOTES" => "Ghi chú cá nhân (/luu)",
         "BOT_CONFIG" => "Cấu hình Bot & API Key",
@@ -781,6 +807,44 @@ public class BotMongoContext
         var cutoff = DateTime.UtcNow - maxAge;
         var del = await ChatSessions.DeleteManyAsync(x => x.UpdatedAtUtc < cutoff, ct);
         return del.DeletedCount;
+    }
+
+    public async Task<string> GenerateNextDevJobCodeAsync(CancellationToken ct = default)
+    {
+        var count = await DevJobs.CountDocumentsAsync(_ => true, cancellationToken: ct);
+        var nextNum = count + 101;
+        while (await DevJobs.Find(x => x.JobCode == $"D{nextNum}").AnyAsync(ct))
+        {
+            nextNum++;
+        }
+        return $"D{nextNum}";
+    }
+
+    public async Task<long> CountRecentProposalsBySenderAsync(
+        string senderId,
+        TimeSpan window,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(senderId))
+            return 0;
+
+        var cutoff = DateTime.UtcNow - window;
+        var filter = Builders<DevJobModel>.Filter.Eq(x => x.ProposerId, senderId.Trim()) &
+                     Builders<DevJobModel>.Filter.Eq(x => x.Source, DevJobModel.SourceProposal) &
+                     Builders<DevJobModel>.Filter.Gte(x => x.CreatedAtUtc, cutoff);
+        return await DevJobs.CountDocumentsAsync(filter, cancellationToken: ct);
+    }
+
+    public async Task<DevJobModel?> FindDevJobByCodeAsync(string? rawCode, CancellationToken ct = default)
+    {
+        var clean = (rawCode ?? string.Empty).Trim().TrimStart('#').ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(clean))
+            return null;
+
+        if (!clean.StartsWith('D') && clean.All(char.IsDigit))
+            clean = "D" + clean;
+
+        return await DevJobs.Find(x => x.JobCode == clean).FirstOrDefaultAsync(ct);
     }
 
     private static long ReadBsonLong(BsonDocument doc, string key)

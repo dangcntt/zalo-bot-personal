@@ -771,8 +771,13 @@
           </button>
           <button class="nav-item" data-tab="tickets" id="tabBtnTickets">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
-            Phiếu hỗ trợ
+            Phiếu &amp; Nhóm
             <span class="nav-badge" id="badgePendingTickets" style="display:none">0</span>
+          </button>
+          <button class="nav-item" data-tab="devjobs" id="tabBtnDevJobs">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            AI Dev &amp; Đề xuất
+            <span class="nav-badge" id="badgePendingDevJobs" style="display:none">0</span>
           </button>
           <button class="nav-item" data-tab="db">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
@@ -1115,6 +1120,45 @@
           </div>
         </div>
 
+        <!-- PANEL: AI Cloud Dev & Proposals -->
+        <div class="tab-panel" id="tab-devjobs">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">AI Cloud Dev Agent (24/7 trên GitHub Actions)</h3>
+                <div class="hint">Mọi người góp ý qua Zalo <code>/gopy</code> sẽ nằm ở đây (Cổng 1). Chỉ chủ sở hữu mới ra lệnh AI code ra nhánh riêng &amp; bấm <b>Duyệt &amp; Deploy</b> (Cổng 2).</div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span id="lblDevGitHubBadge" class="badge badge-warn">Chưa gắn GitHub Token</span>
+                <button type="button" class="btn btn-sm" id="btnRefreshDevJobs">Làm mới</button>
+              </div>
+            </div>
+
+            <div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
+              <input type="text" id="devJobPrompt" placeholder="Giao việc mới cho máy ảo Cloud code ngay (VD: Thêm lệnh /tygia xem tỷ giá Vietcombank)..." style="flex:1; min-width:260px;" />
+              <button type="button" class="btn btn-primary" id="btnCreateDevJob">🚀 Giao AI Code lên nhánh riêng</button>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:80px">Mã</th>
+                    <th style="width:140px">Người đề xuất</th>
+                    <th>Yêu cầu &amp; Kết quả AI</th>
+                    <th style="width:170px">Nhánh / PR</th>
+                    <th style="width:130px">Trạng thái</th>
+                    <th style="width:220px">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="devJobsTableBody">
+                  <tr><td colspan="6" style="color:var(--text-muted)">Đang tải...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <!-- PANEL: MongoDB Atlas Storage & Data Check -->
         <div class="tab-panel" id="tab-db">
           <div class="card">
@@ -1334,6 +1378,18 @@
                   Chuyển câu hỏi ngoài tài liệu (HSCBCCVC) sang Zalo kỹ thuật
                 </label>
               </div>
+
+              <div class="field">
+                <label for="cfgGitHubRepo">GitHub Repo cho Cloud Dev (<code>owner/repo</code>)</label>
+                <input type="text" id="cfgGitHubRepo" placeholder="dangcntt/zalo-bot-personal" />
+                <div class="hint">Workflow chạy trên máy ảo Ubuntu 24/7 của GitHub Actions (0đ).</div>
+              </div>
+
+              <div class="field">
+                <label for="cfgGitHubToken">GitHub Token (Fine-grained PAT) <span id="lblGitHubStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+                <input type="password" id="cfgGitHubToken" placeholder="Dán github_pat_... (quyền Actions + Contents + PR cho đúng repo)" autocomplete="off" />
+                <div class="hint">Hiện tại: <span id="lblGitHubMasked">Chưa cấu hình</span> · <a href="#" id="lnkClearGitHub" style="color:var(--danger)">Xóa Token</a></div>
+              </div>
             </div>
 
             <div class="field">
@@ -1451,6 +1507,7 @@
       notes: 'Kho Ghi chú Cá nhân (/luu)',
       kb: 'Kho Tài liệu HDSD',
       tickets: 'Phiếu hỗ trợ kỹ thuật',
+      devjobs: 'AI Cloud Dev & Đề xuất',
       db: 'Giám sát Dữ liệu MongoDB Atlas (512 MB)',
       config: 'Cấu hình Bot & AI Studio'
     };
@@ -1470,6 +1527,7 @@
       if (tabName === 'db') loadDbStats();
       if (tabName === 'config') loadConfig();
       if (tabName === 'tickets') { loadTickets(); loadGroups(); }
+      if (tabName === 'devjobs') loadDevJobs();
     }
 
     document.querySelectorAll('.nav-item').forEach(btn => {
@@ -1773,6 +1831,7 @@
 
     let clearGeminiRequested = false;
     let clearOpenRouterRequested = false;
+    let clearGitHubRequested = false;
 
     async function loadConfig() {
       try {
@@ -1780,12 +1839,15 @@
         const c = await res.json();
         clearGeminiRequested = false;
         clearOpenRouterRequested = false;
+        clearGitHubRequested = false;
         $('cfgBotMode').value = c.botMode || 'Hscbcc';
         $('cfgAllowedChatIds').value = c.allowedChatIds || '';
         $('cfgGeminiKey').value = '';
         $('cfgOpenRouterKey').value = '';
         $('cfgBotToken').value = '';
         $('cfgWebhookSecret').value = '';
+        $('cfgGitHubToken').value = '';
+        $('cfgGitHubRepo').value = c.gitHubRepo || 'dangcntt/zalo-bot-personal';
         setGeminiModelValue(c.geminiModel || 'gemini-3.6-flash');
         $('cfgOpenRouterModel').value = c.openRouterModel || 'openrouter/free';
         $('cfgAiPrimaryProvider').value = c.aiPrimaryProvider || 'Gemini';
@@ -1816,6 +1878,10 @@
         $('lblTokenStatus').className = c.hasBotToken ? 'badge badge-ok' : 'badge badge-err';
         $('lblTokenStatus').textContent = c.hasBotToken ? 'Đã cấu hình' : 'Thiếu Token';
         $('lblTokenMasked').textContent = c.botTokenMasked || 'Chưa nhập';
+
+        $('lblGitHubStatus').className = c.hasGitHubToken ? 'badge badge-ok' : 'badge badge-warn';
+        $('lblGitHubStatus').textContent = c.hasGitHubToken ? 'Đã kích hoạt' : 'Chưa gắn';
+        $('lblGitHubMasked').textContent = c.hasGitHubToken ? (c.gitHubTokenMasked || 'Đã cấu hình') : 'Chưa cấu hình';
       } catch (e) { console.error(e); }
     }
 
@@ -1874,6 +1940,14 @@
       showToast('Bấm "Lưu cấu hình" để xác nhận xóa OpenRouter Key.');
     });
 
+    $('lnkClearGitHub').addEventListener('click', (e) => {
+      e.preventDefault();
+      clearGitHubRequested = true;
+      $('cfgGitHubToken').value = '';
+      $('lblGitHubMasked').textContent = 'Sẽ xóa khi bấm Lưu cấu hình';
+      showToast('Bấm "Lưu cấu hình" để xác nhận xóa GitHub Token.');
+    });
+
     $('btnSaveConfig').addEventListener('click', async () => {
       const payload = {
         botMode: $('cfgBotMode').value,
@@ -1895,6 +1969,9 @@
         adminZaloChatId: $('cfgAdminChatId').value.trim(),
         ownerName: $('cfgOwnerName').value.trim(),
         enableAdminEscalation: $('cfgAdminEscalation').checked,
+        gitHubRepo: $('cfgGitHubRepo').value.trim(),
+        gitHubToken: $('cfgGitHubToken').value.trim() || null,
+        clearGitHubToken: clearGitHubRequested,
         systemPrompt: $('cfgSystemPrompt').value,
         welcomeMessage: $('cfgWelcome').value,
         fallbackMessage: $('cfgFallback').value
@@ -2253,6 +2330,128 @@
     $('btnRefreshTickets').addEventListener('click', loadTickets);
     $('btnRefreshGroups').addEventListener('click', loadGroups);
 
+    async function loadDevJobs() {
+      const tbody = $('devJobsTableBody');
+      try {
+        const res = await apiFetch('/api/bot/dev-jobs');
+        const data = await res.json();
+        const badge = $('badgePendingDevJobs');
+        if (data.pendingCount > 0) {
+          badge.style.display = 'inline-block';
+          badge.textContent = data.pendingCount;
+        } else {
+          badge.style.display = 'none';
+        }
+
+        const ghBadge = $('lblDevGitHubBadge');
+        ghBadge.className = data.hasGitHubToken ? 'badge badge-ok' : 'badge badge-warn';
+        ghBadge.textContent = data.hasGitHubToken
+          ? `Sẵn sàng (${data.gitHubRepo || 'GitHub'})`
+          : 'Chưa gắn GitHub Token trong Cấu hình';
+
+        const items = data.items || [];
+        if (!items.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="color:var(--text-muted)">Chưa có đề xuất hay AI Dev Job nào.</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = items.map(j => {
+          const statusMap = {
+            Proposed: ['badge-warn', '💡 Chờ duyệt'],
+            Running: ['badge-info', '⏳ Đang code'],
+            ReadyForReview: ['badge-ok', '🧪 Sẵn sàng review'],
+            Merged: ['badge-ok', '✅ Đã deploy'],
+            Failed: ['badge-err', '❌ Lỗi build'],
+            Cancelled: ['badge-err', '🗑️ Đã hủy'],
+            Rejected: ['badge-err', '⛔ Từ chối']
+          };
+          const [cls, label] = statusMap[j.status] || ['badge-info', j.status];
+          const prHtml = j.pullRequestUrl
+            ? `<a href="${escapeHtml(j.pullRequestUrl)}" target="_blank" rel="noopener">PR #${j.pullRequestNumber || ''} ↗</a>`
+            : (j.compareUrl ? `<a href="${escapeHtml(j.compareUrl)}" target="_blank" rel="noopener">Compare ↗</a>` : '');
+          const filesLine = (j.changedFiles && j.changedFiles.length)
+            ? `<div class="hint">File: ${j.changedFiles.map(f => `<code>${escapeHtml(f)}</code>`).join(', ')}</div>`
+            : '';
+          const summaryLine = j.summary ? `<div class="hint" style="color:var(--text)">${escapeHtml(j.summary)}</div>` : '';
+          const errLine = j.lastError ? `<div class="hint" style="color:var(--danger)">${escapeHtml(j.lastError)}</div>` : '';
+
+          const btns = [];
+          if (j.status === 'Proposed' || j.status === 'Failed') {
+            btns.push(`<button class="btn btn-primary btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','chay')">Cho AI Code</button>`);
+          }
+          if (j.status === 'ReadyForReview') {
+            btns.push(`<button class="btn btn-primary btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','duyet')">Duyệt &amp; Deploy</button>`);
+            btns.push(`<button class="btn btn-sm" onclick="devRevise('${escapeHtml(j.jobCode)}')">Sửa thêm</button>`);
+          }
+          if (j.status === 'Proposed' || j.status === 'ReadyForReview' || j.status === 'Running' || j.status === 'Failed') {
+            const cancelAct = j.status === 'Proposed' ? 'tuchoi' : 'huy';
+            const cancelLbl = j.status === 'Proposed' ? 'Từ chối' : 'Hủy nhánh';
+            btns.push(`<button class="btn btn-danger btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','${cancelAct}')">${cancelLbl}</button>`);
+          }
+
+          return `
+            <tr>
+              <td><code>#${escapeHtml(j.jobCode)}</code></td>
+              <td>${escapeHtml(j.proposerName || '—')}<div class="hint">${j.source === 'OwnerDirect' ? 'Chủ sở hữu' : 'Góp ý'}</div></td>
+              <td><div>${escapeHtml(j.prompt)}</div>${summaryLine}${filesLine}${errLine}</td>
+              <td><code>${escapeHtml(j.branchName || '—')}</code><div>${prHtml}</div></td>
+              <td><span class="badge ${cls}">${label}</span></td>
+              <td><div style="display:flex; gap:6px; flex-wrap:wrap;">${btns.join('') || '<span class="hint">—</span>'}</div></td>
+            </tr>
+          `;
+        }).join('');
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Lỗi tải danh sách Dev Jobs.</td></tr>';
+      }
+    }
+
+    window.devAction = async (jobCode, action) => {
+      if (action === 'duyet' && !confirm(`Xác nhận merge nhánh #${jobCode} vào main và tự động deploy lên Render?`)) return;
+      if ((action === 'huy' || action === 'tuchoi') && !confirm(`Xác nhận hủy / từ chối Job #${jobCode}?`)) return;
+      showToast('Đang xử lý...');
+      const res = await apiFetch('/api/bot/dev-jobs/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobCode, action })
+      });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Hoàn tất.' : 'Thất bại.'));
+      await loadDevJobs();
+    };
+
+    window.devRevise = async (jobCode) => {
+      const note = prompt(`Nhập yêu cầu chỉnh sửa thêm cho #${jobCode}:`);
+      if (!note || !note.trim()) return;
+      showToast('Đang gửi yêu cầu sửa...');
+      const res = await apiFetch('/api/bot/dev-jobs/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobCode, action: 'sua', note: note.trim() })
+      });
+      const data = await res.json();
+      showToast(data.message || (res.ok ? 'Đã gửi.' : 'Thất bại.'));
+      await loadDevJobs();
+    };
+
+    $('btnCreateDevJob').addEventListener('click', async () => {
+      const note = $('devJobPrompt').value.trim();
+      if (!note) { showToast('Vui lòng nhập yêu cầu cần AI code.'); return; }
+      $('btnCreateDevJob').disabled = true;
+      try {
+        const res = await apiFetch('/api/bot/dev-jobs/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'create', note })
+        });
+        const data = await res.json();
+        showToast(data.message || 'Đã tạo Dev Job.');
+        if (res.ok) $('devJobPrompt').value = '';
+        await loadDevJobs();
+      } catch { showToast('Lỗi kết nối.'); }
+      finally { $('btnCreateDevJob').disabled = false; }
+    });
+    $('btnRefreshDevJobs').addEventListener('click', loadDevJobs);
+
     // Initial load
     loadStatus();
     loadDocuments();
@@ -2260,6 +2459,7 @@
     loadPrivateChats();
     loadReminders();
     loadNotes();
+    loadDevJobs();
     loadDbStats();
     setInterval(loadStatus, 15000);
   </script>

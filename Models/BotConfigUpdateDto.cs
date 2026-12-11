@@ -45,4 +45,10 @@ public class BotConfigUpdateDto
     public string? AllowedChatIds { get; set; }
 
     public bool? AutoQuotaSaver { get; set; }
+
+    public string? GitHubToken { get; set; }
+
+    public bool ClearGitHubToken { get; set; }
+
+    public string? GitHubRepo { get; set; }
 }

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Driver;
@@ -16,6 +17,7 @@ public class BotController : ControllerBase
     private readonly ZaloMessageProcessorService _processor;
     private readonly ZaloPollingWorker _pollingWorker;
     private readonly KnowledgeBaseService _kb;
+    private readonly GitHubDevAgentService _githubDev;
     private readonly IWebHostEnvironment _env;
     private readonly ILogger<BotController> _logger;
 
@@ -26,6 +28,7 @@ public class BotController : ControllerBase
         ZaloMessageProcessorService processor,
         ZaloPollingWorker pollingWorker,
         KnowledgeBaseService kb,
+        GitHubDevAgentService githubDev,
         IWebHostEnvironment env,
         ILogger<BotController> logger)
     {
@@ -35,6 +38,7 @@ public class BotController : ControllerBase
         _processor = processor;
         _pollingWorker = pollingWorker;
         _kb = kb;
+        _githubDev = githubDev;
         _env = env;
         _logger = logger;
     }
@@ -177,6 +181,9 @@ public class BotController : ControllerBase
             guideImageCount = CountGuideImages(),
             hasWebhookSecret = !string.IsNullOrWhiteSpace(config.WebhookSecretToken),
             webhookSecretMasked = MaskSecret(config.WebhookSecretToken),
+            hasGitHubToken = !string.IsNullOrWhiteSpace(config.GitHubToken),
+            gitHubTokenMasked = MaskSecret(config.GitHubToken),
+            gitHubRepo = config.GitHubRepo,
             updatedAt = config.UpdatedAt
         });
     }
@@ -291,6 +298,19 @@ public class BotController : ControllerBase
 
         if (dto.AutoQuotaSaver.HasValue)
             config.AutoQuotaSaver = dto.AutoQuotaSaver.Value;
+
+        if (dto.ClearGitHubToken)
+            config.GitHubToken = string.Empty;
+        else if (!string.IsNullOrWhiteSpace(dto.GitHubToken))
+            config.GitHubToken = dto.GitHubToken.Trim();
+
+        if (dto.GitHubRepo is not null)
+        {
+            var normalizedRepo = GitHubDevAgentService.NormalizeRepoSlug(dto.GitHubRepo);
+            config.GitHubRepo = string.IsNullOrWhiteSpace(normalizedRepo)
+                ? "dangcntt/zalo-bot-personal"
+                : normalizedRepo;
+        }
 
         await _db.SaveConfigAsync(config, ct);
 
@@ -729,6 +749,257 @@ public class BotController : ControllerBase
             return BadRequest(new { message });
 
         return Ok(new { message, ticket });
+    }
+
+    [HttpGet("/api/bot/dev-jobs")]
+    public async Task<IActionResult> GetDevJobs([FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var items = await _db.DevJobs
+            .Find(_ => true)
+            .SortByDescending(x => x.UpdatedAtUtc)
+            .Limit(safeLimit)
+            .ToListAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(config.GitHubToken))
+        {
+            var synced = 0;
+            foreach (var job in items.Where(x => x.Status == DevJobModel.StatusRunning && x.PullRequestNumber is null))
+            {
+                if (synced >= 3)
+                    break;
+                synced++;
+                var (found, prNum, prUrl) = await _githubDev.SyncOpenPullRequestAsync(config, job, ct);
+                if (found && prNum.HasValue)
+                {
+                    job.Status = DevJobModel.StatusReadyForReview;
+                    job.PullRequestNumber = prNum;
+                    job.PullRequestUrl = prUrl ?? string.Empty;
+                    job.UpdatedAtUtc = DateTime.UtcNow;
+                    await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+                }
+            }
+        }
+
+        var pendingCount = items.Count(x =>
+            x.Status == DevJobModel.StatusProposed || x.Status == DevJobModel.StatusReadyForReview);
+
+        return Ok(new
+        {
+            pendingCount,
+            hasGitHubToken = !string.IsNullOrWhiteSpace(config.GitHubToken),
+            gitHubRepo = config.GitHubRepo,
+            items
+        });
+    }
+
+    [HttpPost("/api/bot/dev-jobs/action")]
+    public async Task<IActionResult> RunDevJobAction([FromBody] DevJobActionRequestDto dto, CancellationToken ct)
+    {
+        var action = (dto.Action ?? string.Empty).Trim().ToLowerInvariant();
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var repoSlug = GitHubDevAgentService.NormalizeRepoSlug(config.GitHubRepo);
+        if (string.IsNullOrWhiteSpace(repoSlug))
+            repoSlug = "dangcntt/zalo-bot-personal";
+
+        if (action == "create")
+        {
+            var prompt = (dto.Note ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(prompt))
+                return BadRequest(new { message = "Vui lòng nhập mô tả chức năng cần AI code." });
+
+            var code = await _db.GenerateNextDevJobCodeAsync(ct);
+            var job = new DevJobModel
+            {
+                JobCode = code,
+                Status = DevJobModel.StatusRunning,
+                Source = DevJobModel.SourceOwnerDirect,
+                ProposerId = config.AdminZaloChatId ?? "WEB_ADMIN",
+                ProposerName = string.IsNullOrWhiteSpace(config.OwnerName) ? "Minh Đăng" : config.OwnerName.Trim(),
+                ProposerChatId = config.AdminZaloChatId ?? string.Empty,
+                ProposerIsGroup = false,
+                Prompt = prompt,
+                RepoSlug = repoSlug,
+                BranchName = $"bot/{code.ToLowerInvariant()}",
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+
+            var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, job, "code", ct);
+            if (!ok)
+            {
+                job.Status = DevJobModel.StatusProposed;
+                job.LastError = msg;
+            }
+            await _db.DevJobs.InsertOneAsync(job, cancellationToken: ct);
+
+            return ok
+                ? Ok(new { ok = true, message = $"Đã giao Job #{code} cho máy ảo GitHub Actions!", job })
+                : BadRequest(new { ok = false, message = $"Đã lưu Job #{code} nhưng chưa chạy được workflow: {msg}", job });
+        }
+
+        var existing = await _db.FindDevJobByCodeAsync(dto.JobCode, ct);
+        if (existing is null)
+            return NotFound(new { message = "Không tìm thấy Dev Job tương ứng." });
+
+        switch (action)
+        {
+            case "chay":
+            {
+                if (existing.Status == DevJobModel.StatusMerged)
+                    return BadRequest(new { message = $"Job #{existing.JobCode} đã merge rồi." });
+
+                var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, existing, "code", ct);
+                if (!ok)
+                {
+                    existing.LastError = msg;
+                    existing.UpdatedAtUtc = DateTime.UtcNow;
+                    await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                    return BadRequest(new { message = msg });
+                }
+
+                existing.Status = DevJobModel.StatusRunning;
+                existing.LastError = string.Empty;
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                return Ok(new { ok = true, message = $"Đã kích hoạt máy ảo chạy Job #{existing.JobCode}!", job = existing });
+            }
+
+            case "sua":
+            {
+                var note = (dto.Note ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(note))
+                    return BadRequest(new { message = "Vui lòng nhập yêu cầu chỉnh sửa thêm." });
+
+                existing.RevisionNotes.Add(note);
+                var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, existing, "revise", ct);
+                if (!ok)
+                {
+                    existing.LastError = msg;
+                    existing.UpdatedAtUtc = DateTime.UtcNow;
+                    await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                    return BadRequest(new { message = msg });
+                }
+
+                existing.Status = DevJobModel.StatusRunning;
+                existing.LastError = string.Empty;
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                return Ok(new { ok = true, message = $"Đã gửi yêu cầu sửa cho Job #{existing.JobCode}!", job = existing });
+            }
+
+            case "duyet":
+            {
+                var (ok, msg, prNum, prUrl) = await _githubDev.MergePullRequestAsync(config, existing, ct);
+                if (!ok)
+                    return BadRequest(new { message = msg });
+
+                existing.Status = DevJobModel.StatusMerged;
+                if (prNum.HasValue) existing.PullRequestNumber = prNum;
+                if (!string.IsNullOrWhiteSpace(prUrl)) existing.PullRequestUrl = prUrl;
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                return Ok(new { ok = true, message = msg, job = existing });
+            }
+
+            case "huy":
+            {
+                var (_, msg) = await _githubDev.CancelPullRequestAndBranchAsync(config, existing, ct);
+                existing.Status = DevJobModel.StatusCancelled;
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                return Ok(new { ok = true, message = msg, job = existing });
+            }
+
+            case "tuchoi":
+            {
+                existing.Status = DevJobModel.StatusRejected;
+                if (!string.IsNullOrWhiteSpace(dto.Note))
+                    existing.LastError = $"Từ chối: {dto.Note.Trim()}";
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                return Ok(new { ok = true, message = $"Đã từ chối đề xuất #{existing.JobCode}.", job = existing });
+            }
+
+            default:
+                return BadRequest(new { message = "Hành động không hợp lệ (hỗ trợ: create, chay, sua, duyet, huy, tuchoi)." });
+        }
+    }
+
+    [HttpPost("/api/bot/dev-jobs/callback")]
+    public async Task<IActionResult> ReceiveDevJobCallback([FromBody] DevJobCallbackDto dto, CancellationToken ct)
+    {
+        var config = await _db.GetOrSeedConfigAsync(ct);
+        var expectedSecret = config.WebhookSecretToken?.Trim() ?? string.Empty;
+        var providedSecret = Request.Headers["X-Dev-Callback-Secret"].FirstOrDefault()?.Trim() ?? string.Empty;
+
+        if (string.IsNullOrWhiteSpace(expectedSecret) ||
+            string.IsNullOrWhiteSpace(providedSecret) ||
+            !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expectedSecret),
+                Encoding.UTF8.GetBytes(providedSecret)))
+        {
+            return Unauthorized(new { message = "Invalid X-Dev-Callback-Secret" });
+        }
+
+        var job = await _db.FindDevJobByCodeAsync(dto.JobCode, ct);
+        if (job is null)
+            return NotFound(new { message = $"Không tìm thấy job {dto.JobCode}" });
+
+        job.Status = dto.Ok ? DevJobModel.StatusReadyForReview : DevJobModel.StatusFailed;
+        if (!string.IsNullOrWhiteSpace(dto.BranchName)) job.BranchName = dto.BranchName.Trim();
+        if (dto.PullRequestNumber.HasValue) job.PullRequestNumber = dto.PullRequestNumber;
+        if (!string.IsNullOrWhiteSpace(dto.PullRequestUrl)) job.PullRequestUrl = dto.PullRequestUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.CompareUrl)) job.CompareUrl = dto.CompareUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.Summary)) job.Summary = dto.Summary.Trim();
+        if (dto.ChangedFiles is { Count: > 0 }) job.ChangedFiles = dto.ChangedFiles;
+        if (!string.IsNullOrWhiteSpace(dto.BuildOutput)) job.BuildOutput = dto.BuildOutput.Trim();
+        job.LastError = dto.Ok ? string.Empty : (dto.Error?.Trim() ?? "AI Coder hoặc dotnet build thất bại.");
+        job.UpdatedAtUtc = DateTime.UtcNow;
+
+        await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+
+        if (!string.IsNullOrWhiteSpace(config.AdminZaloChatId) && !string.IsNullOrWhiteSpace(config.BotToken))
+        {
+            string notifyText;
+            if (dto.Ok)
+            {
+                var filesText = job.ChangedFiles.Count > 0
+                    ? string.Join(", ", job.ChangedFiles.Take(6))
+                    : "(xem trong PR)";
+                var linkLine = !string.IsNullOrWhiteSpace(job.PullRequestUrl)
+                    ? job.PullRequestUrl
+                    : job.CompareUrl;
+                notifyText =
+                    $"""
+                    🧪 NHÁNH CODE #{job.JobCode} ĐÃ BUILD XANH!
+                    🌿 Branch: {job.BranchName}
+                    📄 File sửa: {filesText}
+                    📌 Tóm tắt: {job.Summary}
+                    🔗 Xem Diff / PR: {linkLine}
+
+                    👉 Nhắn /duyet {job.JobCode} để merge main & tự deploy Render
+                    👉 Nhắn /sua {job.JobCode} <yêu cầu> để sửa tiếp
+                    👉 Nhắn /huy {job.JobCode} để xóa nhánh nháp
+                    """.Replace("\r\n", "\n");
+            }
+            else
+            {
+                notifyText =
+                    $"""
+                    ❌ JOB #{job.JobCode} CHẠY THẤT BẠI
+                    🌿 Branch: {job.BranchName}
+                    ⚠️ Lỗi: {job.LastError}
+
+                    👉 Gõ /chay {job.JobCode} để thử lại hoặc /huy {job.JobCode} để hủy.
+                    """.Replace("\r\n", "\n");
+            }
+
+            _ = _zaloClient.SendMessageAsync(config.BotToken, config.AdminZaloChatId.Trim(), notifyText, CancellationToken.None);
+        }
+
+        return Ok(new { ok = true, jobCode = job.JobCode, status = job.Status });
     }
 
     [HttpGet("/quick-reply/{code}")]

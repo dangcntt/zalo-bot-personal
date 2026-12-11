@@ -13,6 +13,7 @@ public partial class ZaloMessageProcessorService
     private readonly AiReplyService _aiReply;
     private readonly ZaloBotClient _zaloClient;
     private readonly KnowledgeBaseService _kb;
+    private readonly GitHubDevAgentService _githubDev;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -22,12 +23,14 @@ public partial class ZaloMessageProcessorService
         AiReplyService aiReply,
         ZaloBotClient zaloClient,
         KnowledgeBaseService kb,
+        GitHubDevAgentService githubDev,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
         _aiReply = aiReply;
         _zaloClient = zaloClient;
         _kb = kb;
+        _githubDev = githubDev;
         _logger = logger;
     }
 
@@ -217,7 +220,7 @@ public partial class ZaloMessageProcessorService
 
         if (config.IsPersonalMode && !isImageEvent && !isFileOrUnsupportedEvent)
         {
-            var handledReply = await TryHandlePersonalUtilityCommandAsync(config, incoming, cleanQuestion, isGroup, ct);
+            var handledReply = await TryHandlePersonalUtilityCommandAsync(config, incoming, cleanQuestion, isGroup, isAdminSender, ct);
             if (handledReply is not null)
             {
                 var (utilOk, utilErr) = isGroup
@@ -759,6 +762,7 @@ public partial class ZaloMessageProcessorService
         ZaloIncomingMessageDto incoming,
         string cleanQuestion,
         bool isGroup,
+        bool isAdminSender,
         CancellationToken ct)
     {
         var trimmed = (cleanQuestion ?? string.Empty).Trim();
@@ -942,6 +946,332 @@ public partial class ZaloMessageProcessorService
             return res.DeletedCount > 0
                 ? $"🗑️ Đã xóa ghi chú #{codeNorm}."
                 : $"⚠️ Không tìm thấy ghi chú #{codeNorm} thuộc về bạn.";
+        }
+
+        return await TryHandleDevWorkflowCommandAsync(config, incoming, trimmed, isGroup, isAdminSender, ct);
+    }
+
+    private async Task<string?> TryHandleDevWorkflowCommandAsync(
+        BotConfigModel config,
+        ZaloIncomingMessageDto incoming,
+        string trimmed,
+        bool isGroup,
+        bool isAdminSender,
+        CancellationToken ct)
+    {
+        // Public proposal command: /gopy <idea> (everyone allowed, anti-spam max 3/24h)
+        if (TryMatchSlashCommand(trimmed, ["/gopy", "/dexuat"], out var gopyBody))
+        {
+            if (string.IsNullOrWhiteSpace(gopyBody))
+            {
+                return "💡 Góp ý tính năng hoặc đề xuất cải tiến cho Bot:\n/gopy <mô tả tính năng bạn muốn thêm>\n\nVí dụ:\n• /gopy Thêm lệnh /tygia để xem tỷ giá ngoại tệ hôm nay";
+            }
+
+            if (!isAdminSender)
+            {
+                var recentCount = await _db.CountRecentProposalsBySenderAsync(incoming.SenderId, TimeSpan.FromHours(24), ct);
+                if (recentCount >= 3)
+                {
+                    return "⏳ Hôm nay bạn đã gửi tối đa 3 góp ý trong 24 giờ qua. Cảm ơn bạn rất nhiều, ngày mai bạn có thể gửi tiếp nhé!";
+                }
+            }
+
+            var repoSlug = GitHubDevAgentService.NormalizeRepoSlug(config.GitHubRepo);
+            if (string.IsNullOrWhiteSpace(repoSlug))
+                repoSlug = "dangcntt/zalo-bot-personal";
+
+            var code = await _db.GenerateNextDevJobCodeAsync(ct);
+            var job = new DevJobModel
+            {
+                JobCode = code,
+                Status = DevJobModel.StatusProposed,
+                Source = DevJobModel.SourceProposal,
+                ProposerId = incoming.SenderId ?? string.Empty,
+                ProposerName = string.IsNullOrWhiteSpace(incoming.SenderName) ? "Người dùng Zalo" : incoming.SenderName.Trim(),
+                ProposerChatId = incoming.ChatId ?? string.Empty,
+                ProposerIsGroup = isGroup,
+                Prompt = gopyBody,
+                RepoSlug = repoSlug,
+                BranchName = $"bot/{code.ToLowerInvariant()}",
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+            await _db.DevJobs.InsertOneAsync(job, cancellationToken: ct);
+
+            // Notify owner privately via 1-1 Zalo if configured
+            if (!isAdminSender && !string.IsNullOrWhiteSpace(config.AdminZaloChatId))
+            {
+                var whereLabel = isGroup ? $"trong nhóm ({incoming.ChatId})" : "qua chat riêng";
+                var notifyMsg =
+                    $"""
+                    💡 ĐỀ XUẤT TÍNH NĂNG MỚI #{code}
+                    👤 Người góp ý: {job.ProposerName} ({whereLabel})
+                    📝 Nội dung: {gopyBody}
+
+                    ⚙️ Lệnh cho chủ nhân (nhắn tại đây 1-1):
+                    • /chay {code} — Cho máy ảo AI tự code ra nhánh {job.BranchName}
+                    • /tuchoi {code} [lý do] — Từ chối đề xuất
+                    """.Replace("\r\n", "\n");
+                _ = _zaloClient.SendMessageAsync(config.BotToken, config.AdminZaloChatId.Trim(), notifyMsg, CancellationToken.None);
+            }
+
+            return
+                $"""
+                ✅ Đã ghi nhận đề xuất #{code} của bạn!
+                📝 Nội dung: {gopyBody}
+
+                🔒 Đề xuất đã được đưa vào kho chờ chủ sở hữu Bot xem xét. Khi nào được duyệt chạy & hoàn thiện, hệ thống sẽ cập nhật trên Bot nhé!
+                """.Replace("\r\n", "\n");
+        }
+
+        // Strict Owner-only commands: /dev, /chay, /sua, /duyet, /huy, /tuchoi, /dsdev
+        string devBody = string.Empty, runBody = string.Empty, reviseBody = string.Empty,
+               approveBody = string.Empty, cancelBody = string.Empty, rejectBody = string.Empty;
+        var isDevCmd = TryMatchSlashCommand(trimmed, ["/dev"], out devBody);
+        var isRunCmd = !isDevCmd && TryMatchSlashCommand(trimmed, ["/chay", "/run"], out runBody);
+        var isReviseCmd = !isDevCmd && !isRunCmd && TryMatchSlashCommand(trimmed, ["/sua", "/fix"], out reviseBody);
+        var isApproveCmd = !isDevCmd && !isRunCmd && !isReviseCmd && TryMatchSlashCommand(trimmed, ["/duyet", "/merge"], out approveBody);
+        var isCancelCmd = !isDevCmd && !isRunCmd && !isReviseCmd && !isApproveCmd && TryMatchSlashCommand(trimmed, ["/huy", "/cancel"], out cancelBody);
+        var isRejectCmd = !isDevCmd && !isRunCmd && !isReviseCmd && !isApproveCmd && !isCancelCmd && TryMatchSlashCommand(trimmed, ["/tuchoi", "/reject"], out rejectBody);
+        var isListCmd = !isDevCmd && !isRunCmd && !isReviseCmd && !isApproveCmd && !isCancelCmd && !isRejectCmd &&
+                        TryMatchSlashCommand(trimmed, ["/dsdev", "/jobs"], out _);
+
+        if (!isDevCmd && !isRunCmd && !isReviseCmd && !isApproveCmd && !isCancelCmd && !isRejectCmd && !isListCmd)
+            return null;
+
+        if (!isAdminSender)
+        {
+            return "🔒 Lệnh điều khiển code & deploy chỉ dành riêng cho chủ sở hữu Bot.\nBạn có thể đóng góp ý tưởng tính năng bằng lệnh:\n/gopy <nội dung đề xuất>";
+        }
+
+        if (isGroup)
+        {
+            return "🔒 Vì lý do bảo mật, các lệnh /dev, /chay, /sua, /duyet, /huy, /dsdev chỉ nhận khi anh nhắn riêng 1-1 với Bot thôi nhé!";
+        }
+
+        if (isListCmd)
+        {
+            var jobs = await _db.DevJobs
+                .Find(_ => true)
+                .SortByDescending(x => x.UpdatedAtUtc)
+                .Limit(8)
+                .ToListAsync(ct);
+
+            if (jobs.Count == 0)
+                return "📋 Hiện chưa có đề xuất hay AI Dev Job nào. Dùng /dev <yêu cầu> hoặc mở kho /gopy để tạo mới nhé anh!";
+
+            var sb = new StringBuilder();
+            sb.AppendLine("🛠️ DANH SÁCH AI DEV JOBS GẦN NHẤT:");
+            foreach (var j in jobs)
+            {
+                if (j.Status == DevJobModel.StatusRunning && j.PullRequestNumber is null)
+                {
+                    var (found, prNum, prUrl) = await _githubDev.SyncOpenPullRequestAsync(config, j, ct);
+                    if (found && prNum.HasValue)
+                    {
+                        j.Status = DevJobModel.StatusReadyForReview;
+                        j.PullRequestNumber = prNum;
+                        j.PullRequestUrl = prUrl ?? string.Empty;
+                        j.UpdatedAtUtc = DateTime.UtcNow;
+                        await _db.DevJobs.ReplaceOneAsync(x => x.Id == j.Id, j, cancellationToken: ct);
+                    }
+                }
+
+                var icon = j.Status switch
+                {
+                    DevJobModel.StatusProposed => "💡 Chờ duyệt chạy",
+                    DevJobModel.StatusRunning => "⏳ Máy ảo đang code",
+                    DevJobModel.StatusReadyForReview => "🧪 Sẵn sàng review",
+                    DevJobModel.StatusMerged => "✅ Đã merge & deploy",
+                    DevJobModel.StatusFailed => "❌ Lỗi build/AI",
+                    DevJobModel.StatusCancelled => "🗑️ Đã hủy nhánh",
+                    DevJobModel.StatusRejected => "⛔ Từ chối",
+                    _ => j.Status
+                };
+                var shortPrompt = j.Prompt.Length > 55 ? j.Prompt[..52].TrimEnd() + "..." : j.Prompt;
+                sb.AppendLine($"• #{j.JobCode} [{icon}] ({j.ProposerName}): {shortPrompt}");
+                if (!string.IsNullOrWhiteSpace(j.PullRequestUrl))
+                    sb.AppendLine($"  🔗 {j.PullRequestUrl}");
+            }
+            sb.Append("\n👉 Dùng: /chay <mã> | /sua <mã> <ý> | /duyet <mã> | /huy <mã>");
+            return sb.ToString();
+        }
+
+        if (isDevCmd)
+        {
+            if (string.IsNullOrWhiteSpace(devBody))
+                return "💡 Cú pháp ra lệnh trực tiếp cho máy ảo Cloud:\n/dev <mô tả chức năng cần code>\n\nVí dụ:\n• /dev Thêm lệnh /tygia tra cứu tỷ giá Vietcombank";
+
+            var repoSlug = GitHubDevAgentService.NormalizeRepoSlug(config.GitHubRepo);
+            if (string.IsNullOrWhiteSpace(repoSlug))
+                repoSlug = "dangcntt/zalo-bot-personal";
+
+            var code = await _db.GenerateNextDevJobCodeAsync(ct);
+            var job = new DevJobModel
+            {
+                JobCode = code,
+                Status = DevJobModel.StatusRunning,
+                Source = DevJobModel.SourceOwnerDirect,
+                ProposerId = incoming.SenderId ?? string.Empty,
+                ProposerName = string.IsNullOrWhiteSpace(incoming.SenderName) ? "Minh Đăng" : incoming.SenderName.Trim(),
+                ProposerChatId = incoming.ChatId ?? string.Empty,
+                ProposerIsGroup = false,
+                Prompt = devBody,
+                RepoSlug = repoSlug,
+                BranchName = $"bot/{code.ToLowerInvariant()}",
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+
+            var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, job, "code", ct);
+            if (!ok)
+            {
+                job.Status = DevJobModel.StatusProposed;
+                job.LastError = msg;
+                await _db.DevJobs.InsertOneAsync(job, cancellationToken: ct);
+                return $"⚠️ Đã lưu Job #{code} nhưng chưa bật được GitHub Actions:\n{msg}";
+            }
+
+            await _db.DevJobs.InsertOneAsync(job, cancellationToken: ct);
+            return
+                $"""
+                🚀 Đã giao Job #{code} cho máy ảo GitHub Actions (chạy 24/7)!
+                🌿 Nhánh tách riêng: {job.BranchName}
+                📝 Yêu cầu: {devBody}
+                🔗 Theo dõi trực tiếp: https://github.com/{repoSlug}/actions
+
+                ⏳ Máy ảo sẽ tự sửa code, build kiểm lỗi và gửi link Review (PR) về đây cho anh sau ~1–2 phút.
+                """.Replace("\r\n", "\n");
+        }
+
+        if (isRunCmd)
+        {
+            var codeNorm = NormalizeShortCode(runBody, 'D');
+            if (string.IsNullOrWhiteSpace(codeNorm))
+                return "💡 Cú pháp: /chay <mã job> (VD: /chay D101)";
+
+            var job = await _db.FindDevJobByCodeAsync(codeNorm, ct);
+            if (job is null)
+                return $"⚠️ Không tìm thấy Job #{codeNorm}. Gõ /dsdev để xem danh sách.";
+
+            if (job.Status == DevJobModel.StatusMerged)
+                return $"ℹ️ Job #{job.JobCode} đã được merge trước đó rồi anh.";
+
+            var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, job, "code", ct);
+            if (!ok)
+            {
+                job.LastError = msg;
+                job.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+                return $"⚠️ Chưa kích hoạt được máy ảo cho #{job.JobCode}: {msg}";
+            }
+
+            job.Status = DevJobModel.StatusRunning;
+            job.LastError = string.Empty;
+            job.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+
+            return $"🚀 Đã duyệt cho máy ảo chạy Job #{job.JobCode} trên nhánh {job.BranchName}!\n🔗 https://github.com/{job.RepoSlug}/actions";
+        }
+
+        if (isReviseCmd)
+        {
+            var parts = (reviseBody ?? string.Empty).Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length < 2)
+                return "💡 Cú pháp yêu cầu sửa thêm trên nhánh nháp:\n/sua <mã job> <yêu cầu chỉnh sửa>\nVD: /sua D101 Đổi màu nút sang xanh lá";
+
+            var codeNorm = NormalizeShortCode(parts[0], 'D');
+            var job = await _db.FindDevJobByCodeAsync(codeNorm, ct);
+            if (job is null)
+                return $"⚠️ Không tìm thấy Job #{codeNorm}.";
+
+            job.RevisionNotes.Add(parts[1]);
+            var (ok, msg) = await _githubDev.DispatchWorkflowAsync(config, job, "revise", ct);
+            if (!ok)
+            {
+                job.LastError = msg;
+                job.UpdatedAtUtc = DateTime.UtcNow;
+                await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+                return $"⚠️ Chưa gửi được yêu cầu sửa cho #{job.JobCode}: {msg}";
+            }
+
+            job.Status = DevJobModel.StatusRunning;
+            job.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+
+            return $"🛠️ Đã yêu cầu máy ảo sửa tiếp trên nhánh {job.BranchName} của Job #{job.JobCode}!";
+        }
+
+        if (isApproveCmd)
+        {
+            var codeNorm = NormalizeShortCode(approveBody, 'D');
+            if (string.IsNullOrWhiteSpace(codeNorm))
+                return "💡 Cú pháp duyệt & deploy lên main:\n/duyet <mã job> (VD: /duyet D101)";
+
+            var job = await _db.FindDevJobByCodeAsync(codeNorm, ct);
+            if (job is null)
+                return $"⚠️ Không tìm thấy Job #{codeNorm}.";
+
+            var (ok, msg, prNum, prUrl) = await _githubDev.MergePullRequestAsync(config, job, ct);
+            if (!ok)
+                return $"⚠️ {msg}";
+
+            job.Status = DevJobModel.StatusMerged;
+            if (prNum.HasValue) job.PullRequestNumber = prNum;
+            if (!string.IsNullOrWhiteSpace(prUrl)) job.PullRequestUrl = prUrl;
+            job.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+
+            // Thank proposer privately if it came from a 1-1 proposal by another user
+            if (job.Source == DevJobModel.SourceProposal &&
+                !job.ProposerIsGroup &&
+                !string.IsNullOrWhiteSpace(job.ProposerChatId) &&
+                !string.Equals(job.ProposerChatId, config.AdminZaloChatId?.Trim(), StringComparison.Ordinal))
+            {
+                _ = _zaloClient.SendMessageAsync(
+                    config.BotToken,
+                    job.ProposerChatId,
+                    $"🎉 Tin vui! Đề xuất #{job.JobCode} của bạn đã được chủ sở hữu duyệt, hoàn thiện code và đang deploy lên Bot. Cảm ơn bạn đã đóng góp!",
+                    CancellationToken.None);
+            }
+
+            return $"✅ {msg}";
+        }
+
+        if (isCancelCmd)
+        {
+            var codeNorm = NormalizeShortCode(cancelBody, 'D');
+            if (string.IsNullOrWhiteSpace(codeNorm))
+                return "💡 Cú pháp hủy nhánh nháp:\n/huy <mã job> (VD: /huy D101)";
+
+            var job = await _db.FindDevJobByCodeAsync(codeNorm, ct);
+            if (job is null)
+                return $"⚠️ Không tìm thấy Job #{codeNorm}.";
+
+            var (_, msg) = await _githubDev.CancelPullRequestAndBranchAsync(config, job, ct);
+            job.Status = DevJobModel.StatusCancelled;
+            job.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+            return $"🗑️ Đã hủy Job #{job.JobCode}. {msg}";
+        }
+
+        if (isRejectCmd)
+        {
+            var parts = (rejectBody ?? string.Empty).Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 0)
+                return "💡 Cú pháp từ chối đề xuất:\n/tuchoi <mã job> [lý do]";
+
+            var codeNorm = NormalizeShortCode(parts[0], 'D');
+            var job = await _db.FindDevJobByCodeAsync(codeNorm, ct);
+            if (job is null)
+                return $"⚠️ Không tìm thấy Job #{codeNorm}.";
+
+            job.Status = DevJobModel.StatusRejected;
+            if (parts.Length > 1)
+                job.LastError = $"Từ chối: {parts[1]}";
+            job.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+            return $"⛔ Đã từ chối đề xuất #{job.JobCode}.";
         }
 
         return null;

@@ -1,0 +1,81 @@
+name: AI Cloud Dev Agent (24/7)
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_code:
+        description: "Job code (e.g. D101)"
+        required: true
+        type: string
+      branch_name:
+        description: "Target feature branch (never main)"
+        required: true
+        type: string
+      mode:
+        description: "code or revise"
+        required: false
+        default: "code"
+        type: string
+      prompt:
+        description: "Task specification"
+        required: true
+        type: string
+      callback_url:
+        description: "Callback URL on Bot server"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  ai-dev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate non-main branch
+        run: |
+          if [ "${{ inputs.branch_name }}" = "main" ] || [ "${{ inputs.branch_name }}" = "master" ]; then
+            echo "Refusing to run on protected branch"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare isolated branch
+        run: |
+          git config user.name "ZaloBot AI Dev"
+          git config user.email "bot-dev@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin "${{ inputs.branch_name }}" >/dev/null 2>&1; then
+            git fetch origin "${{ inputs.branch_name }}"
+            git checkout -B "${{ inputs.branch_name }}" "origin/${{ inputs.branch_name }}"
+          else
+            git checkout -B "${{ inputs.branch_name }}"
+          fi
+
+      - name: Setup .NET 9.0
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run AI Coder + Build + Security Audit + Create PR
+        env:
+          JOB_CODE: ${{ inputs.job_code }}
+          BRANCH_NAME: ${{ inputs.branch_name }}
+          MODE: ${{ inputs.mode }}
+          TASK_PROMPT: ${{ inputs.prompt }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEV_CALLBACK_SECRET: ${{ secrets.ZALO_BOT_WEBHOOK_SECRET }}
+        run: python scripts/ai_coder.py
