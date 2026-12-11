@@ -157,9 +157,15 @@ public partial class ZaloMessageProcessorService
              cleanQuestion.Equals("/taosticker", StringComparison.OrdinalIgnoreCase) ||
              cleanQuestion.StartsWith("/taosticker ", StringComparison.OrdinalIgnoreCase)))
         {
-            var param = cleanQuestion.Length > 8 ? cleanQuestion[8..].Trim() : string.Empty;
-            if (cleanQuestion.StartsWith("/sticker", StringComparison.OrdinalIgnoreCase) && cleanQuestion.Length > 8)
-                param = cleanQuestion[8..].Trim();
+            var param = string.Empty;
+            if (cleanQuestion.StartsWith("/taosticker", StringComparison.OrdinalIgnoreCase))
+            {
+                param = cleanQuestion.Length > 11 ? cleanQuestion[11..].Trim() : string.Empty;
+            }
+            else if (cleanQuestion.StartsWith("/sticker", StringComparison.OrdinalIgnoreCase))
+            {
+                param = cleanQuestion.Length > 8 ? cleanQuestion[8..].Trim() : string.Empty;
+            }
 
             var baseUrl = string.IsNullOrWhiteSpace(config.PublicBaseUrl) ? "https://zalobothscb.onrender.com" : config.PublicBaseUrl.TrimEnd('/');
             var stickerMsg = string.IsNullOrWhiteSpace(param)
