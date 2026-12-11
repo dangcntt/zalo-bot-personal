@@ -856,10 +856,13 @@
           <div class="card">
             <div class="card-header">
               <h3 class="card-title">Chat Test trực tiếp (AI, /web, /tomtat, /soan, /dich, /help)</h3>
-              <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
-                <input type="checkbox" id="chkGroupSim" />
-                Giả lập Nhóm Zalo
-              </label>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+                  <input type="checkbox" id="chkGroupSim" />
+                  Giả lập Nhóm Zalo
+                </label>
+                <button type="button" class="btn btn-sm" id="btnResetTestSession">Mở mạch mới (/clear)</button>
+              </div>
             </div>
 
             <div class="chips" id="chatChips"></div>
@@ -872,6 +875,7 @@
               <button type="button" class="slash-pill" data-insert="/soan ">/soan</button>
               <button type="button" class="slash-pill" data-insert="/dich ">/dich</button>
               <button type="button" class="slash-pill" data-insert="/myid">/myid</button>
+              <button type="button" class="slash-pill" data-insert="/mach">/mach</button>
               <button type="button" class="slash-pill" data-insert="/clear">/clear</button>
             </div>
 
@@ -1704,6 +1708,7 @@
           body: JSON.stringify({
             question: q,
             isGroupChat: $('chkGroupSim').checked,
+            senderId: 'WEB_ADMIN',
             senderName: 'Minh Đăng'
           })
         });
@@ -1737,6 +1742,20 @@
 
     $('btnSendTest').addEventListener('click', () => sendTestChat());
     $('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTestChat(); });
+    $('btnResetTestSession').addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/bot/sessions/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chatId: 'WEB_ADMIN_TEST', senderId: 'WEB_ADMIN' })
+        });
+        const data = await res.json();
+        $('chatBox').innerHTML = '<div class="msg msg-bot">🧹 Đã mở mạch hội thoại mới. Anh có thể hỏi câu 1 → câu 2 liên tiếp để kiểm tra ngữ cảnh!</div>';
+        showToast(data.message || 'Đã mở mạch hội thoại mới.');
+      } catch {
+        showToast('Lỗi khi xóa mạch hội thoại.');
+      }
+    });
     bindChatChips();
 
     // Config

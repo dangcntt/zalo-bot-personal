@@ -387,16 +387,17 @@ public class BotController : ControllerBase
 
         var chatId = string.IsNullOrWhiteSpace(dto.ChatId) ? "WEB_ADMIN_TEST" : dto.ChatId.Trim();
         var sender = string.IsNullOrWhiteSpace(dto.SenderName) ? "Cán bộ Test" : dto.SenderName.Trim();
+        var senderId = string.IsNullOrWhiteSpace(dto.SenderId) ? "WEB_ADMIN" : dto.SenderId.Trim();
         var cleaned = ZaloMessageProcessorService.CleanIncomingText(dto.Question, _zaloClient.CachedBotName, dto.IsGroupChat);
 
-        var result = await _aiReply.GenerateReplyAsync(cleaned, chatId, sender, dto.IsGroupChat, ct, isWebTest: true, senderId: dto.SenderId);
+        var result = await _aiReply.GenerateReplyAsync(cleaned, chatId, sender, dto.IsGroupChat, ct, isWebTest: true, senderId: senderId);
 
         await _db.ChatLogs.InsertOneAsync(new ChatLogModel
         {
             MessageId = $"TEST_{Guid.NewGuid():N}",
             ChatId = chatId,
             ChatType = dto.IsGroupChat ? "GROUP_TEST" : "WEB_TEST",
-            SenderId = string.IsNullOrWhiteSpace(dto.SenderId) ? "ADMIN" : dto.SenderId.Trim(),
+            SenderId = senderId,
             SenderName = sender,
             Question = cleaned,
             Reply = result.Reply,
@@ -442,11 +443,37 @@ public class BotController : ControllerBase
     public async Task<IActionResult> ClearLogs(CancellationToken ct)
     {
         var deleted = await _db.ClearChatLogsAndReclaimAsync(ct);
+        await _db.ClearAllChatSessionsAsync(ct);
         _aiReply.ClearAllHistories();
         return Ok(new
         {
             deleted,
             message = $"Đã xóa sạch {deleted} bản ghi nhật ký khỏi MongoDB và giải phóng dung lượng!"
+        });
+    }
+
+    [HttpPost("/api/bot/sessions/clear")]
+    public async Task<IActionResult> ClearChatSession([FromBody] ClearSessionRequestDto? dto, CancellationToken ct)
+    {
+        if (dto?.ClearAll == true)
+        {
+            var deleted = await _db.ClearAllChatSessionsAsync(ct);
+            _aiReply.ClearAllHistories();
+            return Ok(new
+            {
+                ok = true,
+                deleted,
+                message = $"Đã xóa {deleted} phiên nhớ ngữ cảnh hội thoại."
+            });
+        }
+
+        var chatId = string.IsNullOrWhiteSpace(dto?.ChatId) ? "WEB_ADMIN_TEST" : dto.ChatId.Trim();
+        var senderId = string.IsNullOrWhiteSpace(dto?.SenderId) ? "WEB_ADMIN" : dto.SenderId.Trim();
+        await _aiReply.ClearSessionHistoryAsync(chatId, senderId, ct);
+        return Ok(new
+        {
+            ok = true,
+            message = "Đã mở mạch hội thoại mới."
         });
     }
 

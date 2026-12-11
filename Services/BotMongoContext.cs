@@ -27,6 +27,7 @@ public class BotMongoContext
     public IMongoCollection<MonthlyQuotaModel> MonthlyQuotas { get; }
     public IMongoCollection<ReminderModel> Reminders { get; }
     public IMongoCollection<PersonalNoteModel> Notes { get; }
+    public IMongoCollection<ChatSessionModel> ChatSessions { get; }
 
     public BotMongoContext(IConfiguration configuration, ILogger<BotMongoContext> logger)
     {
@@ -48,6 +49,7 @@ public class BotMongoContext
         MonthlyQuotas = _database.GetCollection<MonthlyQuotaModel>("ZALO_MONTHLY_QUOTA");
         Reminders = _database.GetCollection<ReminderModel>("ZALO_REMINDERS");
         Notes = _database.GetCollection<PersonalNoteModel>("ZALO_NOTES");
+        ChatSessions = _database.GetCollection<ChatSessionModel>("ZALO_CHAT_SESSIONS");
 
         EnsureIndexes();
     }
@@ -87,6 +89,10 @@ public class BotMongoContext
             Notes.Indexes.CreateOne(
                 new CreateIndexModel<PersonalNoteModel>(
                     Builders<PersonalNoteModel>.IndexKeys.Ascending(x => x.NoteCode)));
+
+            ChatSessions.Indexes.CreateOne(
+                new CreateIndexModel<ChatSessionModel>(
+                    Builders<ChatSessionModel>.IndexKeys.Descending(x => x.UpdatedAtUtc)));
         }
         catch (Exception ex)
         {
@@ -472,6 +478,7 @@ public class BotMongoContext
         string[] knownCollections =
         [
             "ZALO_CHAT_LOGS",
+            "ZALO_CHAT_SESSIONS",
             "ZALO_REMINDERS",
             "ZALO_NOTES",
             "BOT_CONFIG",
@@ -723,6 +730,7 @@ public class BotMongoContext
     private static string GetCollectionLabel(string name) => name switch
     {
         "ZALO_CHAT_LOGS" => "Nhật ký tin nhắn Zalo",
+        "ZALO_CHAT_SESSIONS" => "Phiên nhớ ngữ cảnh từng người",
         "ZALO_REMINDERS" => "Lịch nhắc việc (/nhac)",
         "ZALO_NOTES" => "Ghi chú cá nhân (/luu)",
         "BOT_CONFIG" => "Cấu hình Bot & API Key",
@@ -733,6 +741,47 @@ public class BotMongoContext
         "ZALO_MONTHLY_QUOTA" => "Thống kê hạn mức tháng",
         _ => "Collection khác"
     };
+
+    public async Task<ChatSessionModel?> GetChatSessionAsync(string sessionKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sessionKey))
+            return null;
+
+        return await ChatSessions.Find(x => x.Id == sessionKey.Trim()).FirstOrDefaultAsync(ct);
+    }
+
+    public async Task SaveChatSessionAsync(ChatSessionModel session, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(session.Id))
+            return;
+
+        await ChatSessions.ReplaceOneAsync(
+            x => x.Id == session.Id,
+            session,
+            new ReplaceOptions { IsUpsert = true },
+            ct);
+    }
+
+    public async Task DeleteChatSessionAsync(string sessionKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sessionKey))
+            return;
+
+        await ChatSessions.DeleteOneAsync(x => x.Id == sessionKey.Trim(), ct);
+    }
+
+    public async Task<long> ClearAllChatSessionsAsync(CancellationToken ct = default)
+    {
+        var del = await ChatSessions.DeleteManyAsync(_ => true, ct);
+        return del.DeletedCount;
+    }
+
+    public async Task<long> PruneExpiredChatSessionsAsync(TimeSpan maxAge, CancellationToken ct = default)
+    {
+        var cutoff = DateTime.UtcNow - maxAge;
+        var del = await ChatSessions.DeleteManyAsync(x => x.UpdatedAtUtc < cutoff, ct);
+        return del.DeletedCount;
+    }
 
     private static long ReadBsonLong(BsonDocument doc, string key)
     {
