@@ -428,8 +428,10 @@ public partial class WebPageReaderService
             tikCts.CancelAfter(TimeSpan.FromSeconds(14));
 
             var client = _httpClientFactory.CreateClient("WebReaderClient");
-            var apiUrl = $"https://www.tikwm.com/api/?url={Uri.EscapeDataString(resolvedUrl)}";
-            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.tikwm.com/api/")
+            {
+                Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("url", resolvedUrl)])
+            };
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
             req.Headers.TryAddWithoutValidation("Accept", "application/json");
 
@@ -503,6 +505,9 @@ public partial class WebPageReaderService
                     var playUrl = dataEl.TryGetProperty("play", out var pEl) && pEl.ValueKind == JsonValueKind.String
                         ? NormalizeTikWmMediaUrl(pEl.GetString())
                         : null;
+                    var wmPlayUrl = dataEl.TryGetProperty("wmplay", out var wpEl) && wpEl.ValueKind == JsonValueKind.String
+                        ? NormalizeTikWmMediaUrl(wpEl.GetString())
+                        : null;
                     var musicUrl = dataEl.TryGetProperty("music", out var mEl) && mEl.ValueKind == JsonValueKind.String
                         ? NormalizeTikWmMediaUrl(mEl.GetString())
                         : null;
@@ -522,6 +527,25 @@ public partial class WebPageReaderService
                                 Author = tikAuthor,
                                 DurationSeconds = durationSec,
                                 MediaBytes = videoBytes,
+                                MediaMimeType = "video/mp4"
+                            };
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(wmPlayUrl))
+                    {
+                        var wmVideoBytes = await TryDownloadCappedBytesAsync(wmPlayUrl, MaxTikTokVideoBytes, ct);
+                        if (wmVideoBytes is { Length: > 10_000 })
+                        {
+                            return new VideoMediaResultDto
+                            {
+                                Ok = true,
+                                Platform = "TikTok",
+                                SourceUrl = resolvedUrl,
+                                Title = tikTitle,
+                                Author = tikAuthor,
+                                DurationSeconds = durationSec,
+                                MediaBytes = wmVideoBytes,
                                 MediaMimeType = "video/mp4"
                             };
                         }
@@ -558,7 +582,7 @@ public partial class WebPageReaderService
             _logger.LogDebug(ex, "TikWM không tải được video cho {Url}, chuyển sang fallback oEmbed.", resolvedUrl);
         }
 
-        // Tier 2: Official TikTok oEmbed metadata fallback
+        // Tier 2: Official TikTok oEmbed + HTML meta fallback
         if (string.IsNullOrWhiteSpace(tikTitle))
         {
             var (oeTitle, oeAuthor) = await TryFetchOEmbedMetadataAsync(
@@ -569,6 +593,11 @@ public partial class WebPageReaderService
                 tikTitle = oeTitle;
             if (string.IsNullOrWhiteSpace(tikAuthor) && !string.IsNullOrWhiteSpace(oeAuthor))
                 tikAuthor = oeAuthor;
+        }
+
+        if (string.IsNullOrWhiteSpace(tikTitle))
+        {
+            tikTitle = await TryFetchHtmlMetaDescriptionAsync(resolvedUrl, ct);
         }
 
         if (!string.IsNullOrWhiteSpace(tikTitle))
@@ -620,6 +649,8 @@ public partial class WebPageReaderService
             var client = _httpClientFactory.CreateClient("WebReaderClient");
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            if (uri.Host.Contains("tiktok", StringComparison.OrdinalIgnoreCase))
+                req.Headers.TryAddWithoutValidation("Referer", "https://www.tiktok.com/");
             using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
             var finalUri = resp.RequestMessage?.RequestUri;
             if (finalUri is null || await IsPrivateOrLocalHostAsync(finalUri.Host, ct))
@@ -685,6 +716,8 @@ public partial class WebPageReaderService
             var client = _httpClientFactory.CreateClient("WebReaderClient");
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            if (uri.Host.Contains("tiktok", StringComparison.OrdinalIgnoreCase))
+                req.Headers.TryAddWithoutValidation("Referer", "https://www.tiktok.com/");
 
             using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
             var finalUri = resp.RequestMessage?.RequestUri ?? uri;
@@ -722,6 +755,76 @@ public partial class WebPageReaderService
         catch
         {
             return null;
+        }
+    }
+
+    private async Task<string> TryFetchHtmlMetaDescriptionAsync(string rawUrl, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || await IsPrivateOrLocalHostAsync(uri.Host, ct))
+            return string.Empty;
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+            var client = _httpClientFactory.CreateClient("WebReaderClient");
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml");
+
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
+            if (!resp.IsSuccessStatusCode)
+                return string.Empty;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token);
+            using var ms = new MemoryStream();
+            var buffer = new byte[16384];
+            var total = 0;
+            int read;
+            const int maxMetaBytes = 256 * 1024;
+            while ((read = await stream.ReadAsync(buffer, timeoutCts.Token)) > 0)
+            {
+                var toCopy = Math.Min(read, maxMetaBytes - total);
+                if (toCopy > 0)
+                {
+                    ms.Write(buffer, 0, toCopy);
+                    total += toCopy;
+                }
+                if (total >= maxMetaBytes)
+                    break;
+            }
+
+            var html = Encoding.UTF8.GetString(ms.ToArray());
+            var ogMatch = OgDescriptionRegex().Match(html);
+            if (ogMatch.Success)
+            {
+                var og = CollapseWhitespace(WebUtility.HtmlDecode(ogMatch.Groups[1].Value));
+                if (!string.IsNullOrWhiteSpace(og))
+                    return og;
+            }
+
+            var descMatch = MetaDescriptionRegex().Match(html);
+            if (descMatch.Success)
+            {
+                var desc = CollapseWhitespace(WebUtility.HtmlDecode(descMatch.Groups[1].Value));
+                if (!string.IsNullOrWhiteSpace(desc))
+                    return desc;
+            }
+
+            var titleMatch = HtmlTitleRegex().Match(html);
+            if (titleMatch.Success)
+            {
+                var title = CollapseWhitespace(WebUtility.HtmlDecode(HtmlTagRegex().Replace(titleMatch.Groups[1].Value, " ")));
+                if (!string.IsNullOrWhiteSpace(title) && !title.Equals("TikTok", StringComparison.OrdinalIgnoreCase))
+                    return title;
+            }
+
+            return string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 
@@ -768,6 +871,12 @@ public partial class WebPageReaderService
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{11}$")]
     private static partial Regex YouTubeVideoIdRegex();
+
+    [GeneratedRegex(@"<meta[^>]+(?:property|name)=[""']og:description[""'][^>]+content=[""']([^""']+)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex OgDescriptionRegex();
+
+    [GeneratedRegex(@"<meta[^>]+name=[""']description[""'][^>]+content=[""']([^""']+)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex MetaDescriptionRegex();
 
     [GeneratedRegex(@"class=""result__snippet""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase)]
     private static partial Regex DdgResultSnippetRegex();
