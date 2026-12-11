@@ -23,7 +23,7 @@ builder.Services.AddHttpClient("ZaloPollingClient", client =>
 
 builder.Services.AddHttpClient("GeminiClient", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(60);
+    client.Timeout = TimeSpan.FromSeconds(90);
 });
 
 builder.Services.AddHttpClient("OpenRouterClient", client =>
@@ -33,7 +33,7 @@ builder.Services.AddHttpClient("OpenRouterClient", client =>
 
 builder.Services.AddHttpClient("WebReaderClient", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = TimeSpan.FromSeconds(30);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
 {
     AutomaticDecompression = DecompressionMethods.All,

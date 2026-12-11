@@ -1133,6 +1133,20 @@ public partial class AiReplyService
             return await HandleSummarizeLinkCommandAsync(config, summaryBody, chatId, senderName, senderId, isGroupChat, hasGemini, hasOpenRouter, ct);
         }
 
+        // Auto-detect pasted YouTube/TikTok video links (unless explicitly preceded by /web or /search)
+        if (imageBytes is null && !useWebSearch)
+        {
+            var autoVideoMatch = UrlRegex().Match(cleanQuestion);
+            if (autoVideoMatch.Success &&
+                WebPageReaderService.TryDetectVideoPlatform(
+                    autoVideoMatch.Value.TrimEnd('.', ',', ';', ')', ']'),
+                    out _,
+                    out _))
+            {
+                return await HandleSummarizeLinkCommandAsync(config, cleanQuestion, chatId, senderName, senderId, isGroupChat, hasGemini, hasOpenRouter, ct);
+            }
+        }
+
         // Utility command: /soan <intent>
         if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/soan"], out var draftMatched, out var draftBody) && draftMatched)
         {
@@ -1412,7 +1426,7 @@ public partial class AiReplyService
         {
             return new AiReplyResultDto
             {
-                Reply = "💡 Cú pháp tóm tắt nhanh trang web / bài báo / GitHub:\n/tomtat <link https://...>\n\nVí dụ: /tomtat https://vnexpress.net/...",
+                Reply = "💡 Cú pháp tóm tắt nhanh bài báo, YouTube hoặc TikTok:\n/tomtat <link https://...> (hoặc dán thẳng link video)\n\nVí dụ:\n• /tomtat https://vnexpress.net/...\n• /tomtat https://www.tiktok.com/@.../video/...\n• /tomtat https://youtu.be/...",
                 MatchedSources = [],
                 Images = [],
                 UsedAi = false,
@@ -1422,6 +1436,12 @@ public partial class AiReplyService
 
         var url = urlMatch.Value.TrimEnd('.', ',', ';', ')', ']');
         var extraNote = (body ?? string.Empty).Replace(urlMatch.Value, string.Empty, StringComparison.Ordinal).Trim();
+
+        if (WebPageReaderService.TryDetectVideoPlatform(url, out var videoPlatform, out _))
+        {
+            return await HandleSummarizeVideoLinkAsync(config, url, videoPlatform, extraNote, chatId, senderName, senderId, isGroupChat, hasGemini, ct);
+        }
+
         var page = await _webReader.FetchCleanPageAsync(url, ct);
 
         if (!page.Ok)
@@ -1468,6 +1488,164 @@ public partial class AiReplyService
             Reply = "⚠️ Đã tải được trang web nhưng AI đang bận tạm thời, vui lòng thử lại sau ít giây nhé!",
             UsedAi = false,
             AiProvider = "Personal (AI lỗi tạm thời)",
+            ErrorDetail = err
+        };
+    }
+
+    private async Task<AiReplyResultDto> HandleSummarizeVideoLinkAsync(
+        BotConfigModel config,
+        string url,
+        string platform,
+        string extraNote,
+        string chatId,
+        string? senderName,
+        string? senderId,
+        bool isGroupChat,
+        bool hasGemini,
+        CancellationToken ct)
+    {
+        if (!hasGemini)
+        {
+            return new AiReplyResultDto
+            {
+                Reply = $"⚠️ Tính năng xem & tóm tắt video {platform} cần gắn Gemini API Key miễn phí. Anh vui lòng vào Cấu hình -> dán Gemini API Key rồi bấm Lưu nhé!",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "SystemCommand"
+            };
+        }
+
+        var media = await _webReader.FetchVideoMediaAsync(url, ct);
+        if (!media.Ok)
+        {
+            return new AiReplyResultDto
+            {
+                Reply = $"⚠️ Không đọc được video {platform}: {media.Error}",
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = $"{platform}Reader"
+            };
+        }
+
+        var metaSb = new StringBuilder();
+        metaSb.AppendLine($"NỀN TẢNG: {media.Platform}");
+        if (!string.IsNullOrWhiteSpace(media.Title))
+            metaSb.AppendLine($"TIÊU ĐỀ / CAPTION: {media.Title}");
+        if (!string.IsNullOrWhiteSpace(media.Author))
+            metaSb.AppendLine($"TÁC GIẢ / KÊNH: {media.Author}");
+        if (media.DurationSeconds > 0)
+            metaSb.AppendLine($"THỜI LƯỢNG: {media.DurationSeconds} giây");
+
+        var prompt = media.MetadataOnlyFallback
+            ? $"""
+              Hiện hệ thống chỉ lấy được thông tin tiêu đề/mô tả công khai của video {media.Platform} (chưa tải được luồng hình/tiếng gốc).
+              {metaSb}
+              {(string.IsNullOrWhiteSpace(extraNote) ? string.Empty : $"YÊU CẦU CỦA NGƯỜI DÙNG: {extraNote}\n")}
+              Hãy giải thích ngắn gọn chủ đề chính của video dựa đúng trên tiêu đề/caption và tên kênh ở trên bằng tiếng Việt. Tuyệt đối KHÔNG tự bịa thêm chi tiết không có trong tiêu đề/mô tả.
+              """
+            : $"""
+              Hãy xem/nghe kỹ nội dung video (hoặc bộ ảnh/âm thanh đính kèm) và tóm tắt thật rõ ràng, trung thực bằng tiếng Việt gồm:
+              - 3–5 gạch đầu dòng các ý chính / diễn biến quan trọng (cả lời nói lẫn chữ hoặc thông tin xuất hiện trong hình nếu có)
+              - Chốt 1 câu thông điệp / kết luận trọng tâm của video
+              {(string.IsNullOrWhiteSpace(extraNote) ? string.Empty : $"\nYÊU CẦU RIÊNG CỦA NGƯỜI DÙNG: {extraNote}")}
+
+              THÔNG TIN VIDEO:
+              {metaSb}
+              """;
+
+        var mediaParts = new List<object>();
+        if (!string.IsNullOrWhiteSpace(media.DirectFileUri))
+        {
+            mediaParts.Add(new
+            {
+                file_data = new
+                {
+                    file_uri = media.DirectFileUri
+                }
+            });
+        }
+        else if (media.SlideshowImages.Count > 0)
+        {
+            foreach (var img in media.SlideshowImages.Take(5))
+            {
+                mediaParts.Add(new
+                {
+                    inline_data = new
+                    {
+                        mime_type = "image/jpeg",
+                        data = Convert.ToBase64String(img)
+                    }
+                });
+            }
+        }
+        else if (media.MediaBytes is { Length: > 0 })
+        {
+            mediaParts.Add(new
+            {
+                inline_data = new
+                {
+                    mime_type = string.IsNullOrWhiteSpace(media.MediaMimeType) ? "video/mp4" : media.MediaMimeType,
+                    data = Convert.ToBase64String(media.MediaBytes)
+                }
+            });
+        }
+
+        var (ok, aiText, usedModel, usedFallback, err) = await CallGeminiMediaWithFallbackAsync(
+            config, prompt, mediaParts, senderName, senderId, ct);
+
+        if (ok && !string.IsNullOrWhiteSpace(aiText))
+        {
+            var formatted = FormatPersonalReply(aiText);
+            var sb = new StringBuilder(formatted);
+            if (!string.IsNullOrWhiteSpace(media.FallbackNote))
+            {
+                sb.AppendLine();
+                sb.AppendLine();
+                sb.Append($"ℹ️ {media.FallbackNote}");
+            }
+            sb.AppendLine();
+            sb.AppendLine();
+            sb.Append($"🎬 Nguồn {media.Platform}: {media.SourceUrl}");
+
+            var fullReply = sb.ToString();
+            var sessionTitle = string.IsNullOrWhiteSpace(media.Title) ? media.SourceUrl : media.Title;
+            var historyUserText = string.IsNullOrWhiteSpace(extraNote)
+                ? $"[Video {media.Platform}] {sessionTitle}"
+                : $"[Video {media.Platform}] {sessionTitle} — {extraNote}";
+            await AppendHistoryAsync(
+                BuildSessionKey(chatId, senderId),
+                chatId,
+                senderId,
+                senderName,
+                historyUserText,
+                fullReply,
+                PersonalMaxTurns,
+                ct);
+
+            var modeTag = media.MetadataOnlyFallback
+                ? $"Tóm tắt {media.Platform} (Metadata)"
+                : $"Tóm tắt {media.Platform}";
+            var modelLabel = usedFallback ? $"{usedModel} · Dự phòng" : usedModel;
+
+            return new AiReplyResultDto
+            {
+                Reply = Truncate(fullReply, 3800),
+                MatchedSources = [],
+                Images = [],
+                UsedAi = true,
+                AiProvider = $"Gemini ({modelLabel}) · {modeTag}"
+            };
+        }
+
+        return new AiReplyResultDto
+        {
+            Reply = $"⚠️ Đã nhận được liên kết {media.Platform} nhưng AI đang bận hoặc không xử lý được định dạng video này lúc này. Anh vui lòng thử lại sau ít giây nhé!",
+            MatchedSources = [],
+            Images = [],
+            UsedAi = false,
+            AiProvider = $"Personal ({media.Platform} AI lỗi)",
             ErrorDetail = err
         };
     }
@@ -1585,7 +1763,7 @@ public partial class AiReplyService
             📖 DANH SÁCH LỆNH TRỢ LÝ AI CÁ NHÂN
             {tagHint}🔍 Tìm kiếm & Đọc tài liệu:
             • /web <câu hỏi> — Tra cứu tin tức, giá cả, thông tin mới nhất trên Internet
-            • /tomtat <link> — Tóm tắt nhanh nội dung bài báo, trang web, GitHub
+            • /tomtat <link> (hoặc dán thẳng link YouTube/TikTok) — Tóm tắt nhanh bài báo, video YouTube, clip TikTok
             • Gửi ảnh (hoặc ảnh + /web) — Đọc văn bản, phân tích lỗi màn hình, tra cứu từ ảnh
 
             ⏰ Nhắc việc & Ghi chú cá nhân:
@@ -2006,6 +2184,64 @@ public partial class AiReplyService
         }
 
         return (false, string.Empty, candidateModels[0], false, [], string.Join(" | ", errors));
+    }
+
+    private async Task<(bool Ok, string Text, string UsedModel, bool UsedFallback, string? ErrorDetail)> CallGeminiMediaWithFallbackAsync(
+        BotConfigModel config,
+        string prompt,
+        List<object> mediaParts,
+        string? senderName,
+        string? senderId,
+        CancellationToken ct)
+    {
+        var candidateModels = BuildGeminiFallbackChain(config.GeminiModel);
+        var systemPrompt = BuildPersonalSystemPrompt(config, senderName, senderId);
+
+        var userParts = new List<object>(mediaParts.Count + 1);
+        userParts.AddRange(mediaParts);
+        userParts.Add(new { text = prompt });
+
+        var payload = new
+        {
+            system_instruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents = new[] { new { role = "user", parts = userParts } },
+            generationConfig = new
+            {
+                temperature = 0.4,
+                maxOutputTokens = 2048
+            }
+        };
+
+        var errors = new List<string>();
+        for (var i = 0; i < candidateModels.Count; i++)
+        {
+            var model = candidateModels[i];
+            var res = await CallGeminiSingleModelAsync(config, model, payload, ct);
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.Text))
+                return (true, res.Text, model, i > 0, null);
+
+            errors.Add($"{model}: {res.Error ?? "empty"}");
+            var canFallback = res.StatusCode == 0 ||
+                              res.StatusCode == 400 ||
+                              res.StatusCode == 404 ||
+                              res.StatusCode == 429 ||
+                              res.StatusCode >= 500 ||
+                              string.IsNullOrWhiteSpace(res.Text);
+
+            if (!canFallback)
+                break;
+
+            if (i < candidateModels.Count - 1)
+            {
+                _logger.LogWarning(
+                    "Gemini Media model {Current} lỗi HTTP {Code}, chuyển sang model dự phòng {Next}...",
+                    model,
+                    res.StatusCode,
+                    candidateModels[i + 1]);
+            }
+        }
+
+        return (false, string.Empty, candidateModels[0], false, string.Join(" | ", errors));
     }
 
     public async Task<(bool Ok, List<GeminiModelInfoDto> Models, string? Error)> ListAvailableGeminiModelsAsync(
