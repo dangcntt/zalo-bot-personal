@@ -100,19 +100,11 @@ public class GitHubDevAgentService
         if (string.IsNullOrWhiteSpace(token) || !repo.Contains('/', StringComparison.Ordinal))
             return (false, "Thiếu GitHub Token hoặc Repo hợp lệ trong Cấu hình.", null, null);
 
-        var prNumber = job.PullRequestNumber;
-        var prUrl = job.PullRequestUrl;
-        if (prNumber is null)
-        {
-            var (_, foundNum, foundUrl, _) = await EnsurePullRequestAsync(config, job, ct);
-            prNumber = foundNum;
-            if (!string.IsNullOrWhiteSpace(foundUrl))
-                prUrl = foundUrl;
-        }
+        var (_, prNumber, prUrl, prErr) = await EnsurePullRequestAsync(config, job, ct);
 
         if (prNumber is null)
         {
-            return (false, $"Chưa tìm thấy hoặc chưa tạo được Pull Request cho nhánh {job.BranchName} (kiểm tra lại nhánh hoặc quyền Pull requests của GitHub Token).", null, null);
+            return (false, $"Chưa tìm thấy hoặc chưa tạo được Pull Request cho nhánh {job.BranchName} ({prErr ?? "kiểm tra nhánh hoặc quyền Pull requests của GitHub Token"}).", null, null);
         }
 
         try

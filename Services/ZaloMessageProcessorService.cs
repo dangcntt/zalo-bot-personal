@@ -1206,6 +1206,8 @@ public partial class ZaloMessageProcessorService
             }
 
             job.Status = DevJobModel.StatusRunning;
+            job.PullRequestNumber = null;
+            job.PullRequestUrl = string.Empty;
             job.LastError = string.Empty;
             job.UpdatedAtUtc = DateTime.UtcNow;
             await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
@@ -1315,6 +1317,8 @@ public partial class ZaloMessageProcessorService
 
             var (_, msg) = await _githubDev.CancelPullRequestAndBranchAsync(config, job, ct);
             job.Status = DevJobModel.StatusCancelled;
+            job.PullRequestNumber = null;
+            job.PullRequestUrl = string.Empty;
             job.UpdatedAtUtc = DateTime.UtcNow;
             await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
             return $"🗑️ Đã hủy Job #{job.JobCode}. {msg}";

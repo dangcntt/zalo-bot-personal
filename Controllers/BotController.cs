@@ -860,6 +860,8 @@ public class BotController : ControllerBase
                 }
 
                 existing.Status = DevJobModel.StatusRunning;
+                existing.PullRequestNumber = null;
+                existing.PullRequestUrl = string.Empty;
                 existing.LastError = string.Empty;
                 existing.UpdatedAtUtc = DateTime.UtcNow;
                 await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
@@ -883,6 +885,8 @@ public class BotController : ControllerBase
                 }
 
                 existing.Status = DevJobModel.StatusRunning;
+                existing.PullRequestNumber = null;
+                existing.PullRequestUrl = string.Empty;
                 existing.LastError = string.Empty;
                 existing.UpdatedAtUtc = DateTime.UtcNow;
                 await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
@@ -933,6 +937,8 @@ public class BotController : ControllerBase
             {
                 var (_, msg) = await _githubDev.CancelPullRequestAndBranchAsync(config, existing, ct);
                 existing.Status = DevJobModel.StatusCancelled;
+                existing.PullRequestNumber = null;
+                existing.PullRequestUrl = string.Empty;
                 existing.UpdatedAtUtc = DateTime.UtcNow;
                 await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
                 return Ok(new { ok = true, message = msg, job = existing });
@@ -975,8 +981,16 @@ public class BotController : ControllerBase
 
         job.Status = dto.Ok ? DevJobModel.StatusReadyForReview : DevJobModel.StatusFailed;
         if (!string.IsNullOrWhiteSpace(dto.BranchName)) job.BranchName = dto.BranchName.Trim();
-        if (dto.PullRequestNumber.HasValue) job.PullRequestNumber = dto.PullRequestNumber;
-        if (!string.IsNullOrWhiteSpace(dto.PullRequestUrl)) job.PullRequestUrl = dto.PullRequestUrl.Trim();
+        if (dto.PullRequestNumber.HasValue)
+        {
+            job.PullRequestNumber = dto.PullRequestNumber;
+            if (!string.IsNullOrWhiteSpace(dto.PullRequestUrl)) job.PullRequestUrl = dto.PullRequestUrl.Trim();
+        }
+        else
+        {
+            job.PullRequestNumber = null;
+            job.PullRequestUrl = string.Empty;
+        }
         if (!string.IsNullOrWhiteSpace(dto.CompareUrl)) job.CompareUrl = dto.CompareUrl.Trim();
         if (!string.IsNullOrWhiteSpace(dto.Summary)) job.Summary = dto.Summary.Trim();
         if (dto.ChangedFiles is { Count: > 0 }) job.ChangedFiles = dto.ChangedFiles;
