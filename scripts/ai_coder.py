@@ -266,6 +266,26 @@ def scan_diff_for_secrets() -> str | None:
         m = pat.search(diff)
         if m:
             return f"Phat hien chuoi nhay cam trong git diff ({m.group(0)[:12]}...)"
+
+    # Kiem tra chong code gia lap / placeholder trong cac dong code C# moi them
+    stub_markers = (
+        "for demonstration",
+        "mock response",
+        "dummy implementation",
+        "notimplementedexception",
+    )
+    in_cs_file = False
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            in_cs_file = line.endswith(".cs")
+            continue
+        if in_cs_file and line.startswith("+") and not line.startswith("+++"):
+            low = line.lower()
+            for marker in stub_markers:
+                if marker in low:
+                    return f"Phat hien code gia lap / placeholder trong file .cs ('{marker}'). Phai code logic that!"
+            if "await task.delay(" in low and "retry" not in low and "backoff" not in low:
+                return "Phat hien 'await Task.Delay(...)' gia lap trong file .cs. Phai goi API / logic xu ly that!"
     return None
 
 
@@ -370,9 +390,11 @@ def main() -> int:
         print("[Stage 2] Generating targeted edits...")
         sys_code = (
             "Ban la Senior .NET 9 C# & Frontend Engineer. Thuc hien yeu cau gon gang, 1 class 1 file, dung HttpClientFactory/DI chuan .NET 9 (neu tao service moi, nho dang ky Singleton trong Program.cs). "
+            "TUYET DOI CAM viet code gia lap, placeholder, '// For demonstration', Task.Delay gia, NotImplementedException hay tra lai nguyen URL/input ban dau. Phai goi API/thu vien that va xu ly loi trung thuc. "
+            "Neu tinh nang can lenh goi tu chat Zalo, PHAI dang ky lenh '/' tuong minh trong TryHandlePersonalUtilityCommandAsync (Services/ZaloMessageProcessorService.cs) va cap nhat BuildHelpMenuMessage (Services/AiReplyService.cs); KHONG chan/bat trom URL hay tin nhan thuong o dau ProcessIncomingMessageAsync gay xung dot /tomtat. "
             "Chi dung DUNG duong dan file co trong repo (VD Services/BotMongoContext.cs, KHONG phai Models/...). "
             "Voi file lon, dung action='replace' thay doi dung doan can sua; voi logic moi, uu tien action='write' tao file Service rieng. Tuyet doi khong chen API key/token. "
-            'Tra ve JSON nghiem ngat: {"summary": "tom tat tieng Viet 1-2 cau", '
+            'Tra ve JSON nghiem ngat: {"summary": "tom tat tieng Viet 1-2 cau kem cu phap lenh / cu the neu co", '
             '"edits": [{"path": "relative/path", "action": "replace"|"write", "target": "chuoi cu chinh xac neu replace", "content": "noi dung moi"}]}.'
         )
         user_code = (

@@ -17,7 +17,6 @@ public partial class ZaloMessageProcessorService
     private readonly ExchangeRateService _exchangeRate;
     private readonly D103Service _d103Service;
     private readonly DeployResultNotificationService _deployNotify;
-    private readonly VideoDownloadService _videoDownloadService;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -31,7 +30,6 @@ public partial class ZaloMessageProcessorService
         ExchangeRateService exchangeRate,
         D103Service d103Service,
         DeployResultNotificationService deployNotify,
-        VideoDownloadService videoDownloadService,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -42,7 +40,6 @@ public partial class ZaloMessageProcessorService
         _exchangeRate = exchangeRate;
         _d103Service = d103Service;
         _deployNotify = deployNotify;
-        _videoDownloadService = videoDownloadService;
         _logger = logger;
     }
 
@@ -151,13 +148,6 @@ public partial class ZaloMessageProcessorService
         {
             var ratesText = await _exchangeRate.GetExchangeRatesAsync(ct);
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, ratesText, ct);
-            return;
-        }
-
-        if (!isImageEvent && !isFileOrUnsupportedEvent && _videoDownloadService.TryExtractVideoUrl(cleanQuestion, out var foundVideoUrl))
-        {
-            var downloadReply = await _videoDownloadService.ProcessVideoDownloadAsync(foundVideoUrl, ct);
-            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, downloadReply, ct);
             return;
         }
 
