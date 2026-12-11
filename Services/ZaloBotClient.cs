@@ -507,6 +507,43 @@ public class ZaloBotClient
         return ok ? (true, null) : (false, GetStringProp(doc.RootElement, "description") ?? body);
     }
 
+    public async Task<(bool Ok, string? Error)> SendStickerAsync(
+        string botToken,
+        string chatId,
+        string stickerId,
+        string? packageId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId) || string.IsNullOrWhiteSpace(stickerId))
+            return (false, "Thiếu botToken, chatId hoặc stickerId.");
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("ZaloClient");
+            var url = $"{BaseApiUrl}/bot{botToken.Trim()}/sendSticker";
+            var payload = JsonSerializer.Serialize(new
+            {
+                chat_id = chatId,
+                sticker_id = stickerId.Trim(),
+                package_id = string.IsNullOrWhiteSpace(packageId) ? null : packageId.Trim()
+            });
+
+            using var resp = await client.PostAsync(url, new StringContent(payload, Encoding.UTF8, "application/json"), ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)resp.StatusCode}: {body}");
+
+            using var doc = JsonDocument.Parse(body);
+            var ok = doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            return ok ? (true, null) : (false, GetStringProp(doc.RootElement, "description") ?? body);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     public static ZaloIncomingMessageDto? ParseUpdateElement(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Object)
