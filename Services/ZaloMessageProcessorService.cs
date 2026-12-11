@@ -161,9 +161,10 @@ public partial class ZaloMessageProcessorService
             if (cleanQuestion.StartsWith("/sticker", StringComparison.OrdinalIgnoreCase) && cleanQuestion.Length > 8)
                 param = cleanQuestion[8..].Trim();
 
+            var baseUrl = string.IsNullOrWhiteSpace(config.PublicBaseUrl) ? "https://zalobothscb.onrender.com" : config.PublicBaseUrl.TrimEnd('/');
             var stickerMsg = string.IsNullOrWhiteSpace(param)
                 ? "🎨 Hướng dẫn tạo Sticker: Gửi ảnh kèm chú thích hoặc gõ /sticker <tên/chủ đề> để bot tạo link tải sticker định dạng PNG/WebP trong suốt chuẩn Zalo."
-                : $"🎨 Đã tạo link tải sticker cho từ khóa: \"{param}\". Bạn có thể tải xuống gói sticker tại: {config.PublicBaseUrl}/api/sticker/download?q={Uri.EscapeDataString(param)}";
+                : $"🎨 Đã tạo link tải sticker public cho từ khóa: \"{param}\". Bạn có thể tải xuống gói sticker qua đường dẫn công khai sau:\n{baseUrl}/api/sticker/download?q={Uri.EscapeDataString(param)}";
             
             await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, stickerMsg, ct);
             return;
