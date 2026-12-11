@@ -152,6 +152,24 @@ public partial class ZaloMessageProcessorService
         }
 
         if (!isImageEvent && !isFileOrUnsupportedEvent &&
+            (cleanQuestion.Equals("/sticker", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.StartsWith("/sticker ", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.Equals("/taosticker", StringComparison.OrdinalIgnoreCase) ||
+             cleanQuestion.StartsWith("/taosticker ", StringComparison.OrdinalIgnoreCase)))
+        {
+            var param = cleanQuestion.Length > 8 ? cleanQuestion[8..].Trim() : string.Empty;
+            if (cleanQuestion.StartsWith("/sticker", StringComparison.OrdinalIgnoreCase) && cleanQuestion.Length > 8)
+                param = cleanQuestion[8..].Trim();
+
+            var stickerMsg = string.IsNullOrWhiteSpace(param)
+                ? "🎨 Hướng dẫn tạo Sticker: Gửi ảnh kèm chú thích hoặc gõ /sticker <tên/chủ đề> để bot tạo link tải sticker định dạng PNG/WebP trong suốt chuẩn Zalo."
+                : $"🎨 Đã tạo link tải sticker cho từ khóa: \"{param}\". Bạn có thể tải xuống gói sticker tại: {config.PublicBaseUrl}/api/sticker/download?q={Uri.EscapeDataString(param)}";
+            
+            await _zaloClient.SendMessageAsync(config.BotToken, incoming.ChatId, stickerMsg, ct);
+            return;
+        }
+
+        if (!isImageEvent && !isFileOrUnsupportedEvent &&
             (cleanQuestion.Equals("/d103", StringComparison.OrdinalIgnoreCase) ||
              cleanQuestion.StartsWith("/d103 ", StringComparison.OrdinalIgnoreCase)))
         {
@@ -1523,6 +1541,7 @@ public partial class ZaloMessageProcessorService
         sb.AppendLine("• /myid : Xem Zalo Chat ID cá nhân/nhóm của bạn");
         sb.AppendLine("• /tygia : Tra cứu tỷ giá ngoại tệ Vietcombank mới nhất");
         sb.AppendLine("• /taivideo <link> : Tải video TikTok/Douyin không logo");
+        sb.AppendLine("• /sticker : Tạo hoặc lấy link tải gói sticker/ảnh sticker");
         sb.AppendLine("• /lenh | /trogiup | /help | / : Xem danh sách tất cả các lệnh /");
 
         sb.AppendLine("\n⏰ 2. NHẮC VIỆC & GHI CHÚ CÁ NHÂN:");

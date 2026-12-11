@@ -1174,6 +1174,15 @@ public class BotController : ControllerBase
         return Ok(new { ok = true });
     }
 
+    [HttpGet("/api/sticker/download")]
+    public IActionResult DownloadSticker([FromQuery] string? q)
+    {
+        var keyword = string.IsNullOrWhiteSpace(q) ? "sticker" : q.Trim();
+        var svgContent = $"<svg xmlns='http://www.w3.org/2000/svg' width='512' height='512'><rect width='100%' height='100%' fill='%236366f1'/><text x='50%' y='50%' font-size='48' fill='white' font-family='sans-serif' text-anchor='middle' dominant-baseline='middle'>{System.Net.WebUtility.HtmlEncode(keyword)}</text></svg>";
+        var bytes = Encoding.UTF8.GetBytes(svgContent);
+        return File(bytes, "image/svg+xml", $"sticker-{Guid.NewGuid().ToString()[..8]}.svg");
+    }
+
     private int CountGuideImages()
     {
         var dir = Path.Combine(_env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot"), "guides");
