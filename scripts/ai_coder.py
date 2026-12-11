@@ -3,17 +3,28 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path.cwd().resolve()
-GEMINI_MODELS = [
+PLAN_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-3.1-flash-lite",
+]
+CODE_MODELS = [
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-2.5-flash",
+    "gemini-3.1-flash-lite",
 ]
 FORBIDDEN_PREFIXES = (
     ".git/",
@@ -33,6 +44,7 @@ SECRET_PATTERNS = [
     re.compile(r"mongodb\+srv://[^\s\"']+"),
     re.compile(r"\b\d{12,}:[A-Za-z0-9]{25,}\b"),
 ]
+CS_ERROR_PATH_RE = re.compile(r"([A-Za-z0-9_./\\-]+\.(?:cs|cshtml|razor|csproj|html|js))\(\d+,\d+\):")
 
 
 def run_cmd(args: list[str]) -> tuple[int, str]:
@@ -41,7 +53,7 @@ def run_cmd(args: list[str]) -> tuple[int, str]:
     return proc.returncode, out.strip()
 
 
-def call_gemini_json(api_key: str, system_text: str, user_text: str) -> tuple[dict, str]:
+def call_gemini_json(api_key: str, system_text: str, user_text: str, models: list[str]) -> tuple[dict, str]:
     payload = {
         "system_instruction": {"parts": [{"text": system_text}]},
         "contents": [{"role": "user", "parts": [{"text": user_text}]}],
@@ -54,29 +66,42 @@ def call_gemini_json(api_key: str, system_text: str, user_text: str) -> tuple[di
     raw_bytes = json.dumps(payload).encode("utf-8")
     last_err = "Unknown error"
 
-    for model in GEMINI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        req = urllib.request.Request(
-            url,
-            data=raw_bytes,
-            method="POST",
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-            data = json.loads(body)
-            parts = data["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts).strip()
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
-            return json.loads(text), model
-        except urllib.error.HTTPError as he:
-            err_body = he.read().decode("utf-8", errors="replace")[:300]
-            last_err = f"{model} HTTP {he.code}: {err_body}"
-            continue
-        except Exception as ex:
-            last_err = f"{model}: {ex}"
-            continue
+    for round_idx in range(2):
+        saw_rate_limit = False
+        for model in models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            req = urllib.request.Request(
+                url,
+                data=raw_bytes,
+                method="POST",
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    body = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(body)
+                parts = data["candidates"][0]["content"]["parts"]
+                text = "".join(p.get("text", "") for p in parts).strip()
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+                return json.loads(text), model
+            except urllib.error.HTTPError as he:
+                err_body = he.read().decode("utf-8", errors="replace")[:260]
+                last_err = f"{model} HTTP {he.code}: {err_body}"
+                print(f"  [Gemini round {round_idx + 1}] {model} -> HTTP {he.code}")
+                if he.code in (429, 503):
+                    saw_rate_limit = True
+                    time.sleep(2)
+                continue
+            except Exception as ex:
+                last_err = f"{model}: {ex}"
+                print(f"  [Gemini round {round_idx + 1}] {model} -> {ex}")
+                continue
+
+        if round_idx == 0 and saw_rate_limit:
+            print("  [RateLimit] All models busy/429 in round 1; sleeping 25s for per-minute quota recovery...")
+            time.sleep(25)
+        else:
+            break
 
     raise RuntimeError(f"All Gemini models failed: {last_err}")
 
@@ -97,6 +122,33 @@ def is_safe_rel_path(rel_path: str) -> tuple[bool, Path | None, str]:
         return False, None, f"Path thoat khoi repo: {clean}"
 
     return True, target, clean
+
+
+def read_budgeted_files(rel_paths: list[str], total_budget: int) -> list[str]:
+    blobs: list[str] = []
+    remaining = total_budget
+    seen: set[str] = set()
+    for rel in rel_paths:
+        ok, fp, clean = is_safe_rel_path(rel)
+        if not ok or fp is None or not fp.exists() or clean in seen:
+            continue
+        seen.add(clean)
+        if remaining <= 1500:
+            break
+
+        text = fp.read_text(encoding="utf-8", errors="replace")
+        per_file_cap = min(remaining, 26000)
+        if len(text) > per_file_cap:
+            head_len = int(per_file_cap * 0.35)
+            tail_len = per_file_cap - head_len - 80
+            text = (
+                text[:head_len]
+                + "\n\n/* [... TRUNCATED MIDDLE TO FIT FREE-TIER TOKEN BUDGET ...] */\n\n"
+                + text[-max(tail_len, 1000):]
+            )
+        blobs.append(f"=== FILE: {clean} ===\n{text}")
+        remaining -= len(text)
+    return blobs
 
 
 def apply_edits(edits: list[dict]) -> list[str]:
@@ -138,10 +190,28 @@ def get_repo_files() -> list[str]:
         lower = p.lower()
         if not p or any(lower.startswith(fp) for fp in FORBIDDEN_PREFIXES):
             continue
-        if lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff2")):
+        if lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff2", ".md")):
             continue
-        files.append(p)
+        fp = (ROOT / p).resolve()
+        size_kb = round(fp.stat().st_size / 1024.0, 1) if fp.exists() else 0.0
+        files.append(f"{p} ({size_kb} KB)")
     return files
+
+
+def extract_failing_files(build_out: str, fallback_files: list[str]) -> list[str]:
+    found: list[str] = []
+    for m in CS_ERROR_PATH_RE.finditer(build_out):
+        raw_p = m.group(1).replace("\\", "/")
+        try:
+            rel = Path(raw_p).resolve().relative_to(ROOT).as_posix()
+        except Exception:
+            rel = raw_p.lstrip("./")
+        if rel not in found:
+            found.append(rel)
+    for f in fallback_files:
+        if f not in found:
+            found.append(f)
+    return found[:3]
 
 
 def scan_diff_for_secrets() -> str | None:
@@ -192,7 +262,7 @@ def send_callback(callback_url: str, secret: str, payload: dict) -> None:
     if not callback_url:
         return
     if not secret:
-        print("Warning: DEV_CALLBACK_SECRET is empty; skipping signed callback.")
+        print("[Callback] DEV_CALLBACK_SECRET is empty; skipping.")
         return
 
     req = urllib.request.Request(
@@ -207,9 +277,9 @@ def send_callback(callback_url: str, secret: str, payload: dict) -> None:
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            print(f"Callback HTTP {resp.status}")
+            print(f"[Callback] HTTP {resp.status}")
     except Exception as ex:
-        print(f"Callback error: {ex}")
+        print(f"[Callback] Error: {ex}")
 
 
 def main() -> int:
@@ -237,56 +307,55 @@ def main() -> int:
             raise RuntimeError("Thieu TASK_PROMPT hoac BRANCH_NAME.")
 
         files = get_repo_files()
+        print(f"[Stage 1] Selecting up to 3 minimal files for job {job_code} ({mode})...")
         sys_plan = (
-            "Ban la Senior .NET 9 & Vue/HTML Full-Stack Architect. Nhiem vu: chon ra cac file can doc de thuc hien yeu cau. "
-            'Tra ve JSON duy nhat: {"files_to_read": ["path1", ...], "plan": "mo ta ngan"}. Toi da 8 file.'
+            "Ban la Senior .NET 9 & Vue/HTML Architect. Chon TOI DA 3 file thuc su can thiet de doc truoc khi code. "
+            "Uu tien tach tinh nang moi thanh 1 file Service nho doc lap + sua toi thieu trong file dieu phoi (VD ZaloMessageProcessorService.cs, Program.cs). "
+            'Tra ve JSON duy nhat: {"files_to_read": ["path1", ...], "plan": "mo ta ngan"}.'
         )
         user_plan = f"CHẾ ĐỘ: {mode}\nYÊU CẦU:\n{task_prompt}\n\nDANH SÁCH FILE TRONG REPO:\n" + "\n".join(files)
-        plan_res, used_model = call_gemini_json(api_key, sys_plan, user_plan)
-        to_read = (plan_res.get("files_to_read") or [])[:8]
+        plan_res, plan_model = call_gemini_json(api_key, sys_plan, user_plan, PLAN_MODELS)
+        to_read = (plan_res.get("files_to_read") or [])[:3]
+        print(f"[Stage 1] ({plan_model}) Selected: {to_read}")
 
-        file_blobs = []
-        for rel in to_read:
-            ok, fp, clean = is_safe_rel_path(rel)
-            if ok and fp is not None and fp.exists():
-                content = fp.read_text(encoding="utf-8", errors="replace")[:120_000]
-                file_blobs.append(f"=== FILE: {clean} ===\n{content}")
+        file_blobs = read_budgeted_files(to_read, total_budget=65000)
 
+        print("[Stage 2] Generating targeted edits...")
         sys_code = (
-            "Ban la Senior .NET 9 C# va Frontend Engineer. Chi sua cac file can thiet, giu nguyen kien truc du an, "
-            "1 class 1 file, khong chen bat ky API key/token nao. "
+            "Ban la Senior .NET 9 C# & Frontend Engineer. Thuc hien yeu cau gon gang, 1 class 1 file, dung HttpClientFactory/DI chuan .NET 9 (neu tao service moi, nho dang ky Singleton trong Program.cs). "
+            "QUAN TRONG: voi file lon, dung action='replace' thay doi dung doan can sua; voi logic moi, uu tien action='write' tao file Service rieng. Tuyet doi khong chen API key/token. "
             'Tra ve JSON nghiem ngat: {"summary": "tom tat tieng Viet 1-2 cau", '
             '"edits": [{"path": "relative/path", "action": "replace"|"write", "target": "chuoi cu chinh xac neu replace", "content": "noi dung moi"}]}.'
         )
         user_code = (
             f"YÊU CẦU ({mode}):\n{task_prompt}\n\n"
-            f"KẾ HOẠCH DỰ KIẾN: {plan_res.get('plan', '')}\n\n"
+            f"KẾ HOẠCH: {plan_res.get('plan', '')}\n\n"
             + ("\n\n".join(file_blobs) if file_blobs else "(Chua doc file nao)")
         )
 
-        edit_res, used_model = call_gemini_json(api_key, sys_code, user_code)
+        edit_res, used_model = call_gemini_json(api_key, sys_code, user_code, CODE_MODELS)
         summary = (edit_res.get("summary") or "Cập nhật tính năng theo yêu cầu.").strip()
         edits = edit_res.get("edits") or []
         if not edits:
             raise RuntimeError("AI khong tao duoc thay doi nao (edits rong).")
 
         changed_files = apply_edits(edits)
+        print(f"[Apply] ({used_model}) Changed files: {changed_files}")
 
-        # Build + up to 2 self-repair retries
+        print("[Build] Running dotnet build ZaloBotHSCB.csproj -c Release...")
         build_rc, build_out = run_cmd(["dotnet", "build", "ZaloBotHSCB.csproj", "-c", "Release"])
         for attempt in range(2):
             if build_rc == 0:
                 break
-            repair_blobs = []
-            for rel in changed_files:
-                fp = (ROOT / rel).resolve()
-                if fp.exists():
-                    repair_blobs.append(f"=== CURRENT FILE: {rel} ===\n{fp.read_text(encoding='utf-8', errors='replace')[:120_000]}")
+            print(f"[Repair {attempt + 1}] Build failed, asking AI to fix...")
+            time.sleep(3)
+            repair_targets = extract_failing_files(build_out, changed_files)
+            repair_blobs = read_budgeted_files(repair_targets, total_budget=55000)
             repair_user = (
-                f"dotnet build -c Release BI LOI sau khi sua code. Hay sua loi ngay.\n"
-                f"LOI COMPILER:\n{build_out[-4000:]}\n\n" + "\n\n".join(repair_blobs)
+                f"dotnet build -c Release BI LOI sau khi sua code. Hay sua loi ngay bang action='replace' hoac 'write'.\n"
+                f"LOI COMPILER:\n{build_out[-3500:]}\n\n" + "\n\n".join(repair_blobs)
             )
-            rep_res, used_model = call_gemini_json(api_key, sys_code, repair_user)
+            rep_res, used_model = call_gemini_json(api_key, sys_code, repair_user, CODE_MODELS)
             rep_edits = rep_res.get("edits") or []
             if rep_edits:
                 more = apply_edits(rep_edits)
@@ -299,6 +368,7 @@ def main() -> int:
             cb_payload["buildOutput"] = build_out[-1500:]
             raise RuntimeError(f"dotnet build that bai sau 2 lan tu sua:\n{build_out[-800:]}")
 
+        print("[SecretScan] Scanning git diff...")
         sec_err = scan_diff_for_secrets()
         if sec_err:
             raise RuntimeError(sec_err)
@@ -307,6 +377,7 @@ def main() -> int:
         if not status_out.strip():
             raise RuntimeError("Khong co thay doi nao trong repo sau khi ap dung edit.")
 
+        print(f"[Push] Committing and pushing to {branch_name}...")
         run_cmd(["git", "add", "-A"])
         rc_c, out_c = run_cmd(["git", "commit", "-m", f"feat({job_code}): {summary[:65]}"])
         if rc_c != 0:
@@ -316,6 +387,7 @@ def main() -> int:
         if rc_p != 0:
             raise RuntimeError(f"git push that bai: {out_p}")
 
+        print("[PR] Creating or reusing Pull Request...")
         pr_num, pr_url = create_or_get_pr(repo, gh_token, branch_name, job_code, summary, task_prompt)
 
         cb_payload.update(

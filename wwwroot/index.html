@@ -2378,6 +2378,8 @@
           const btns = [];
           if (j.status === 'Proposed' || j.status === 'Failed') {
             btns.push(`<button class="btn btn-primary btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','chay')">Cho AI Code</button>`);
+          } else if (j.status === 'Running') {
+            btns.push(`<button class="btn btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','chay')">Chạy lại</button>`);
           }
           if (j.status === 'ReadyForReview') {
             btns.push(`<button class="btn btn-primary btn-sm" onclick="devAction('${escapeHtml(j.jobCode)}','duyet')">Duyệt &amp; Deploy</button>`);
