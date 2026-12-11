@@ -151,7 +151,20 @@ def read_budgeted_files(rel_paths: list[str], total_budget: int) -> list[str]:
     return blobs
 
 
-def apply_edits(edits: list[dict]) -> list[str]:
+def resolve_existing_path(clean_rel: str, repo_paths: list[str]) -> str:
+    candidate = (ROOT / clean_rel).resolve()
+    if candidate.exists():
+        return clean_rel
+
+    target_name = Path(clean_rel).name.lower()
+    matches = [p for p in repo_paths if Path(p).name.lower() == target_name]
+    if len(matches) == 1:
+        print(f"  [Apply] Auto-mapped {clean_rel} -> {matches[0]}")
+        return matches[0]
+    return clean_rel
+
+
+def apply_edits(edits: list[dict], repo_paths: list[str]) -> list[str]:
     changed: list[str] = []
     for item in edits:
         rel = item.get("path", "")
@@ -164,14 +177,16 @@ def apply_edits(edits: list[dict]) -> list[str]:
             full_path.parent.mkdir(parents=True, exist_ok=True)
             full_path.write_text(item.get("content", ""), encoding="utf-8")
         elif action == "replace":
-            if not full_path.exists():
+            mapped_clean = resolve_existing_path(clean, repo_paths)
+            ok2, mapped_path, clean = is_safe_rel_path(mapped_clean)
+            if not ok2 or mapped_path is None or not mapped_path.exists():
                 raise ValueError(f"File khong ton tai de replace: {clean}")
-            old_text = full_path.read_text(encoding="utf-8", errors="replace")
+            old_text = mapped_path.read_text(encoding="utf-8", errors="replace")
             target_str = item.get("target", "")
             new_str = item.get("content", "")
             if not target_str or target_str not in old_text:
                 raise ValueError(f"Khong tim thay doan target trong {clean}")
-            full_path.write_text(old_text.replace(target_str, new_str, 1), encoding="utf-8")
+            mapped_path.write_text(old_text.replace(target_str, new_str, 1), encoding="utf-8")
         else:
             raise ValueError(f"Action khong ho tro ({action}) tai {clean}")
 
@@ -180,11 +195,41 @@ def apply_edits(edits: list[dict]) -> list[str]:
     return changed
 
 
-def get_repo_files() -> list[str]:
+def apply_with_retry(
+    edits: list[dict],
+    used_model: str,
+    api_key: str,
+    sys_code: str,
+    repo_paths: list[str],
+    models: list[str],
+) -> tuple[list[str], str]:
+    try:
+        return apply_edits(edits, repo_paths), used_model
+    except ValueError as first_err:
+        print(f"  [Apply Retry] Edit error ({first_err}); asking Gemini to correct path/target...")
+        time.sleep(2)
+        mentioned = [e.get("path", "") for e in edits if e.get("path")]
+        resolved_mentioned = [resolve_existing_path(m.replace("\\", "/").strip(), repo_paths) for m in mentioned]
+        blobs = read_budgeted_files(resolved_mentioned, total_budget=48000)
+        retry_user = (
+            f"Loi khi ap dung JSON edits: {first_err}\n"
+            "Hay kiem tra lai dung duong dan file va sao chep CHINH XAC tung ky tu doan `target` tu noi dung file ben duoi.\n\n"
+            "DANH SACH FILE THAT TRONG REPO:\n" + "\n".join(repo_paths) + "\n\n"
+            + ("\n\n".join(blobs) if blobs else "")
+        )
+        retry_res, retry_model = call_gemini_json(api_key, sys_code, retry_user, models)
+        retry_edits = retry_res.get("edits") or []
+        if not retry_edits:
+            raise first_err
+        return apply_edits(retry_edits, repo_paths), retry_model
+
+
+def get_repo_files() -> tuple[list[str], list[str]]:
     rc, out = run_cmd(["git", "ls-files"])
     if rc != 0:
-        return []
-    files = []
+        return [], []
+    labeled = []
+    raw_paths = []
     for line in out.splitlines():
         p = line.strip()
         lower = p.lower()
@@ -194,8 +239,9 @@ def get_repo_files() -> list[str]:
             continue
         fp = (ROOT / p).resolve()
         size_kb = round(fp.stat().st_size / 1024.0, 1) if fp.exists() else 0.0
-        files.append(f"{p} ({size_kb} KB)")
-    return files
+        labeled.append(f"{p} ({size_kb} KB)")
+        raw_paths.append(p)
+    return labeled, raw_paths
 
 
 def extract_failing_files(build_out: str, fallback_files: list[str]) -> list[str]:
@@ -306,11 +352,12 @@ def main() -> int:
         if not task_prompt or not branch_name:
             raise RuntimeError("Thieu TASK_PROMPT hoac BRANCH_NAME.")
 
-        files = get_repo_files()
+        files, repo_paths = get_repo_files()
         print(f"[Stage 1] Selecting up to 3 minimal files for job {job_code} ({mode})...")
         sys_plan = (
             "Ban la Senior .NET 9 & Vue/HTML Architect. Chon TOI DA 3 file thuc su can thiet de doc truoc khi code. "
-            "Uu tien tach tinh nang moi thanh 1 file Service nho doc lap + sua toi thieu trong file dieu phoi (VD ZaloMessageProcessorService.cs, Program.cs). "
+            "Kiem tra ky cac file da co trong repo: neu da co Service/lenh tuong tu thi uu tien mo rong file do thay vi tao file trung nghiep vu; "
+            "neu la tinh nang moi doc lap thi tao 1 Service nho + sua toi thieu trong file dieu phoi (VD ZaloMessageProcessorService.cs, Program.cs). "
             'Tra ve JSON duy nhat: {"files_to_read": ["path1", ...], "plan": "mo ta ngan"}.'
         )
         user_plan = f"CHẾ ĐỘ: {mode}\nYÊU CẦU:\n{task_prompt}\n\nDANH SÁCH FILE TRONG REPO:\n" + "\n".join(files)
@@ -323,7 +370,8 @@ def main() -> int:
         print("[Stage 2] Generating targeted edits...")
         sys_code = (
             "Ban la Senior .NET 9 C# & Frontend Engineer. Thuc hien yeu cau gon gang, 1 class 1 file, dung HttpClientFactory/DI chuan .NET 9 (neu tao service moi, nho dang ky Singleton trong Program.cs). "
-            "QUAN TRONG: voi file lon, dung action='replace' thay doi dung doan can sua; voi logic moi, uu tien action='write' tao file Service rieng. Tuyet doi khong chen API key/token. "
+            "Chi dung DUNG duong dan file co trong repo (VD Services/BotMongoContext.cs, KHONG phai Models/...). "
+            "Voi file lon, dung action='replace' thay doi dung doan can sua; voi logic moi, uu tien action='write' tao file Service rieng. Tuyet doi khong chen API key/token. "
             'Tra ve JSON nghiem ngat: {"summary": "tom tat tieng Viet 1-2 cau", '
             '"edits": [{"path": "relative/path", "action": "replace"|"write", "target": "chuoi cu chinh xac neu replace", "content": "noi dung moi"}]}.'
         )
@@ -339,7 +387,7 @@ def main() -> int:
         if not edits:
             raise RuntimeError("AI khong tao duoc thay doi nao (edits rong).")
 
-        changed_files = apply_edits(edits)
+        changed_files, used_model = apply_with_retry(edits, used_model, api_key, sys_code, repo_paths, CODE_MODELS)
         print(f"[Apply] ({used_model}) Changed files: {changed_files}")
 
         print("[Build] Running dotnet build ZaloBotHSCB.csproj -c Release...")
@@ -350,15 +398,16 @@ def main() -> int:
             print(f"[Repair {attempt + 1}] Build failed, asking AI to fix...")
             time.sleep(3)
             repair_targets = extract_failing_files(build_out, changed_files)
-            repair_blobs = read_budgeted_files(repair_targets, total_budget=55000)
+            repair_blobs = read_budgeted_files(repair_targets, total_budget=50000)
             repair_user = (
                 f"dotnet build -c Release BI LOI sau khi sua code. Hay sua loi ngay bang action='replace' hoac 'write'.\n"
+                f"DANH SACH FILE REPO:\n" + "\n".join(repo_paths) + "\n\n"
                 f"LOI COMPILER:\n{build_out[-3500:]}\n\n" + "\n\n".join(repair_blobs)
             )
             rep_res, used_model = call_gemini_json(api_key, sys_code, repair_user, CODE_MODELS)
             rep_edits = rep_res.get("edits") or []
             if rep_edits:
-                more = apply_edits(rep_edits)
+                more, used_model = apply_with_retry(rep_edits, used_model, api_key, sys_code, repo_paths, CODE_MODELS)
                 for m in more:
                     if m not in changed_files:
                         changed_files.append(m)

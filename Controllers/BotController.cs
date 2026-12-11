@@ -893,7 +893,33 @@ public class BotController : ControllerBase
             {
                 var (ok, msg, prNum, prUrl) = await _githubDev.MergePullRequestAsync(config, existing, ct);
                 if (!ok)
+                {
+                    var isConflict = msg.Contains("conflict", StringComparison.OrdinalIgnoreCase) ||
+                                     msg.Contains("405", StringComparison.OrdinalIgnoreCase) ||
+                                     msg.Contains("not mergeable", StringComparison.OrdinalIgnoreCase);
+                    if (isConflict)
+                    {
+                        await _githubDev.CancelPullRequestAndBranchAsync(config, existing, ct);
+                        existing.PullRequestNumber = null;
+                        existing.PullRequestUrl = string.Empty;
+                        var (reOk, reMsg) = await _githubDev.DispatchWorkflowAsync(config, existing, "code", ct);
+                        if (reOk)
+                        {
+                            existing.Status = DevJobModel.StatusRunning;
+                            existing.LastError = "Đang tự đồng bộ & code lại trên main mới để xử lý merge conflict.";
+                            existing.UpdatedAtUtc = DateTime.UtcNow;
+                            await _db.DevJobs.ReplaceOneAsync(x => x.Id == existing.Id, existing, cancellationToken: ct);
+                            return Ok(new
+                            {
+                                ok = true,
+                                message = $"PR cũ bị conflict với main mới! Đã tự đóng PR cũ và cho máy ảo code lại #{existing.JobCode} sạch sẽ (~1 phút).",
+                                job = existing
+                            });
+                        }
+                        return BadRequest(new { message = $"{msg} | Tự chạy lại lỗi: {reMsg}" });
+                    }
                     return BadRequest(new { message = msg });
+                }
 
                 existing.Status = DevJobModel.StatusMerged;
                 if (prNum.HasValue) existing.PullRequestNumber = prNum;

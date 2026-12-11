@@ -51,11 +51,13 @@ jobs:
         run: |
           git config user.name "ZaloBot AI Dev"
           git config user.email "bot-dev@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin "${{ inputs.branch_name }}" >/dev/null 2>&1; then
+          git fetch origin main
+          if [ "${{ inputs.mode }}" = "revise" ] && git ls-remote --exit-code --heads origin "${{ inputs.branch_name }}" >/dev/null 2>&1; then
             git fetch origin "${{ inputs.branch_name }}"
             git checkout -B "${{ inputs.branch_name }}" "origin/${{ inputs.branch_name }}"
+            git merge --no-edit origin/main || { git merge --abort; git checkout -B "${{ inputs.branch_name }}" origin/main; }
           else
-            git checkout -B "${{ inputs.branch_name }}"
+            git checkout -B "${{ inputs.branch_name }}" origin/main
           fi
 
       - name: Setup .NET 9.0

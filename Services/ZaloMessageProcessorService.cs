@@ -1253,7 +1253,33 @@ public partial class ZaloMessageProcessorService
 
             var (ok, msg, prNum, prUrl) = await _githubDev.MergePullRequestAsync(config, job, ct);
             if (!ok)
+            {
+                var isConflict = msg.Contains("conflict", StringComparison.OrdinalIgnoreCase) ||
+                                 msg.Contains("405", StringComparison.OrdinalIgnoreCase) ||
+                                 msg.Contains("not mergeable", StringComparison.OrdinalIgnoreCase);
+                if (isConflict)
+                {
+                    await _githubDev.CancelPullRequestAndBranchAsync(config, job, ct);
+                    job.PullRequestNumber = null;
+                    job.PullRequestUrl = string.Empty;
+                    var (reOk, reMsg) = await _githubDev.DispatchWorkflowAsync(config, job, "code", ct);
+                    if (reOk)
+                    {
+                        job.Status = DevJobModel.StatusRunning;
+                        job.LastError = "Đang tự đồng bộ & code lại trên main mới để xử lý merge conflict.";
+                        job.UpdatedAtUtc = DateTime.UtcNow;
+                        await _db.DevJobs.ReplaceOneAsync(x => x.Id == job.Id, job, cancellationToken: ct);
+                        return
+                            $"""
+                            ⚠️ PR cũ bị xung đột (merge conflicts) với bản main mới nhất!
+                            🔄 Bot đã tự đóng PR cũ và cho máy ảo code lại #{job.JobCode} trên nền main mới nhất (nhánh {job.BranchName}).
+                            ⏳ Khoảng ~1 phút nữa PR mới sạch conflict sẽ gửi về đây để anh nhắn /duyet {job.JobCode} nhé!
+                            """.Replace("\r\n", "\n");
+                    }
+                    return $"⚠️ {msg}\nThử tự chạy lại cũng gặp lỗi: {reMsg}";
+                }
                 return $"⚠️ {msg}";
+            }
 
             job.Status = DevJobModel.StatusMerged;
             if (prNum.HasValue) job.PullRequestNumber = prNum;
