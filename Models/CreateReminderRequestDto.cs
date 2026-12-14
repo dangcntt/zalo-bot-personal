@@ -13,4 +13,6 @@ public class CreateReminderRequestDto
     public string Content { get; set; } = string.Empty;
 
     public string RemindAtIso { get; set; } = string.Empty;
+
+    public string RepeatRule { get; set; } = "None";
 }

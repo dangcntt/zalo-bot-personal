@@ -33,11 +33,22 @@ public class ReminderWorker : BackgroundService
                         foreach (var reminder in dueList)
                         {
                             var vnTime = reminder.RemindAtUtc.AddHours(7);
+                            var isWeekly = string.Equals(reminder.RepeatRule, "Weekly", StringComparison.OrdinalIgnoreCase);
+                            var repeatLine = string.Empty;
+                            if (isWeekly)
+                            {
+                                var nowVn = DateTime.UtcNow.AddHours(7);
+                                var nextVn = vnTime.AddDays(7);
+                                while (nextVn <= nowVn)
+                                    nextVn = nextVn.AddDays(7);
+                                repeatLine = $"\n🔁 Lặp lại hằng tuần (lần tới: {nextVn:HH:mm dd/MM/yyyy})";
+                            }
+
                             var msg =
                                 $"""
                                 ⏰ NHẮC VIỆC (#{reminder.ReminderCode})
                                 📌 {reminder.Content}
-                                🕒 Đúng hẹn lúc {vnTime:HH:mm dd/MM/yyyy}
+                                🕒 Đúng hẹn lúc {vnTime:HH:mm dd/MM/yyyy}{repeatLine}
                                 """.Replace("\r\n", "\n");
 
                             var isGroup = string.Equals(reminder.ChatType, "GROUP", StringComparison.OrdinalIgnoreCase);

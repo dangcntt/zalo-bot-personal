@@ -548,6 +548,10 @@ public class BotController : ControllerBase
         if (remindAtUtc <= DateTime.UtcNow.AddSeconds(-10))
             return BadRequest(new { message = "Thời gian nhắc việc phải ở trong tương lai." });
 
+        var repeatRule = string.Equals(dto.RepeatRule?.Trim(), "Weekly", StringComparison.OrdinalIgnoreCase)
+            ? "Weekly"
+            : "None";
+
         var code = await _db.GenerateNextReminderCodeAsync(ct);
         var reminder = new ReminderModel
         {
@@ -559,6 +563,7 @@ public class BotController : ControllerBase
             Content = dto.Content.Trim(),
             RemindAtUtc = remindAtUtc,
             Status = "Pending",
+            RepeatRule = repeatRule,
             CreatedAt = DateTime.UtcNow
         };
         await _db.Reminders.InsertOneAsync(reminder, cancellationToken: ct);

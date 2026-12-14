@@ -892,7 +892,7 @@ public partial class ZaloMessageProcessorService
             var list = await _db.Reminders
                 .Find(filter)
                 .SortBy(x => x.RemindAtUtc)
-                .Limit(10)
+                .Limit(25)
                 .ToListAsync(ct);
 
             if (list.Count == 0)
@@ -904,7 +904,20 @@ public partial class ZaloMessageProcessorService
             foreach (var r in list)
             {
                 var vn = r.RemindAtUtc.AddHours(7);
-                sb.AppendLine($"• #{r.ReminderCode} · {vn:HH:mm dd/MM} — {r.Content}");
+                var dow = vn.DayOfWeek switch
+                {
+                    DayOfWeek.Monday => "T2",
+                    DayOfWeek.Tuesday => "T3",
+                    DayOfWeek.Wednesday => "T4",
+                    DayOfWeek.Thursday => "T5",
+                    DayOfWeek.Friday => "T6",
+                    DayOfWeek.Saturday => "T7",
+                    _ => "CN"
+                };
+                var repeatTag = string.Equals(r.RepeatRule, "Weekly", StringComparison.OrdinalIgnoreCase)
+                    ? " [🔁 Hằng tuần]"
+                    : string.Empty;
+                sb.AppendLine($"• #{r.ReminderCode} · {dow} {vn:HH:mm dd/MM}{repeatTag} — {r.Content}");
             }
             sb.Append("\n💡 Hủy lịch: /xoanhac <mã> (VD: /xoanhac R101)");
             return sb.ToString();

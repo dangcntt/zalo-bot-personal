@@ -663,6 +663,26 @@ public class BotMongoContext
             if (doc is null)
                 break;
 
+            if (string.Equals(doc.RepeatRule, "Weekly", StringComparison.OrdinalIgnoreCase))
+            {
+                var firedAtUtc = doc.RemindAtUtc;
+                var nextUtc = firedAtUtc;
+                while (nextUtc <= now)
+                    nextUtc = nextUtc.AddDays(7);
+
+                var rescheduleUpdate = Builders<ReminderModel>.Update
+                    .Set(x => x.Status, "Pending")
+                    .Set(x => x.RemindAtUtc, nextUtc)
+                    .Set(x => x.SentAt, now);
+
+                await Reminders.UpdateOneAsync(
+                    Builders<ReminderModel>.Filter.Eq(x => x.Id, doc.Id),
+                    rescheduleUpdate,
+                    cancellationToken: ct);
+
+                doc.RemindAtUtc = firedAtUtc;
+            }
+
             claimed.Add(doc);
         }
 
