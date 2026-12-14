@@ -174,6 +174,13 @@ def apply_edits(edits: list[dict], repo_paths: list[str]) -> list[str]:
             raise ValueError(clean)
 
         if action == "write":
+            mapped_clean = resolve_existing_path(clean, repo_paths)
+            mapped_full = (ROOT / mapped_clean).resolve()
+            if full_path.exists() or mapped_full.exists() or mapped_clean in repo_paths:
+                raise ValueError(
+                    f"KHONG DUOC dung action='write' de ghi de file da ton tai '{mapped_clean}'! "
+                    "Bat buoc dung action='replace' de sua dung doan can thiet va giu nguyen code cu."
+                )
             full_path.parent.mkdir(parents=True, exist_ok=True)
             full_path.write_text(item.get("content", ""), encoding="utf-8")
         elif action == "replace":
@@ -246,6 +253,9 @@ def get_repo_files() -> tuple[list[str], list[str]]:
 
 def extract_failing_files(build_out: str, fallback_files: list[str]) -> list[str]:
     found: list[str] = []
+    for f in fallback_files:
+        if f not in found:
+            found.append(f)
     for m in CS_ERROR_PATH_RE.finditer(build_out):
         raw_p = m.group(1).replace("\\", "/")
         try:
@@ -254,10 +264,7 @@ def extract_failing_files(build_out: str, fallback_files: list[str]) -> list[str
             rel = raw_p.lstrip("./")
         if rel not in found:
             found.append(rel)
-    for f in fallback_files:
-        if f not in found:
-            found.append(f)
-    return found[:3]
+    return found[:5]
 
 
 def scan_diff_for_secrets() -> str | None:
@@ -393,7 +400,7 @@ def main() -> int:
             "TUYET DOI CAM viet code gia lap, placeholder, '// For demonstration', Task.Delay gia, NotImplementedException hay tra lai nguyen URL/input ban dau. Phai goi API/thu vien that va xu ly loi trung thuc. "
             "Neu tinh nang can lenh goi tu chat Zalo, PHAI dang ky lenh '/' tuong minh trong TryHandlePersonalUtilityCommandAsync (Services/ZaloMessageProcessorService.cs) va cap nhat BuildHelpMenuMessage (Services/AiReplyService.cs); KHONG chan/bat trom URL hay tin nhan thuong o dau ProcessIncomingMessageAsync gay xung dot /tomtat. "
             "Chi dung DUNG duong dan file co trong repo (VD Services/BotMongoContext.cs, KHONG phai Models/...). "
-            "Voi file lon, dung action='replace' thay doi dung doan can sua; voi logic moi, uu tien action='write' tao file Service rieng. Tuyet doi khong chen API key/token. "
+            "CHI dung action='write' cho file TAO MOI hoan toan chua ton tai trong repo; voi moi file DA TON TAI (nhu Models/BotConfigModel.cs, Services/*) BAT BUOC dung action='replace' thay doi dung doan can sua de khong xoa mat code cu. Tuyet doi khong chen API key/token. "
             'Tra ve JSON nghiem ngat: {"summary": "tom tat tieng Viet 1-2 cau kem cu phap lenh / cu the neu co", '
             '"edits": [{"path": "relative/path", "action": "replace"|"write", "target": "chuoi cu chinh xac neu replace", "content": "noi dung moi"}]}.'
         )
@@ -422,7 +429,7 @@ def main() -> int:
             repair_targets = extract_failing_files(build_out, changed_files)
             repair_blobs = read_budgeted_files(repair_targets, total_budget=50000)
             repair_user = (
-                f"dotnet build -c Release BI LOI sau khi sua code. Hay sua loi ngay bang action='replace' hoac 'write'.\n"
+                f"dotnet build -c Release BI LOI sau khi sua code. Hay sua loi ngay bang action='replace' cho file da co hoac action='write' cho file moi tao (KHONG ghi de mat code cu trong Models/BotConfigModel.cs hay Services/*).\n"
                 f"DANH SACH FILE REPO:\n" + "\n".join(repo_paths) + "\n\n"
                 f"LOI COMPILER:\n{build_out[-3500:]}\n\n" + "\n\n".join(repair_blobs)
             )

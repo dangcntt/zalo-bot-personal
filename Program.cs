@@ -55,6 +55,7 @@ builder.Services.AddHttpClient("ExchangeRateClient", client =>
 });
 
 builder.Services.AddSingleton<ExchangeRateService>();
+builder.Services.AddSingleton<GoldPriceService>();
 builder.Services.AddSingleton<GitHubDevAgentService>();
 builder.Services.AddSingleton<D103Service>();
 builder.Services.AddSingleton<DeployResultNotificationService>();
@@ -71,6 +72,7 @@ builder.Services.AddSingleton<ZaloMessageProcessorService>();
 builder.Services.AddSingleton<ZaloPollingWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ZaloPollingWorker>());
 builder.Services.AddHostedService<ReminderWorker>();
+builder.Services.AddHostedService<GoldPriceAlertWorker>();
 
 var app = builder.Build();
 

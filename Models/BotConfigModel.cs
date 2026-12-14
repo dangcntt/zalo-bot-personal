@@ -82,6 +82,16 @@ public class BotConfigModel
 
     public string GitHubRepo { get; set; } = "dangcntt/zalo-bot-personal";
 
+    public bool EnableGoldPriceAlert { get; set; } = true;
+
+    public int GoldAlertHourVn { get; set; } = 8;
+
+    public string LastGoldAlertDateVn { get; set; } = string.Empty;
+
+    public decimal LastGoldSjcSellVnd { get; set; } = 0;
+
+    public decimal LastGoldRingSellVnd { get; set; } = 0;
+
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public const string DefaultSystemPrompt =

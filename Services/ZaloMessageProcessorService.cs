@@ -1547,6 +1547,7 @@ public partial class ZaloMessageProcessorService
         sb.AppendLine("🔍 1. TRUY VẤN & TIỆN ÍCH:");
         sb.AppendLine("• /myid : Xem Zalo Chat ID cá nhân/nhóm của bạn");
         sb.AppendLine("• /tygia : Tra cứu tỷ giá ngoại tệ Vietcombank mới nhất");
+        sb.AppendLine("• /giavang : Xem giá vàng SJC/9999/Thế giới & báo sáng 08:00");
         sb.AppendLine("• /taivideo <link> : Tải video TikTok/Douyin không logo");
         sb.AppendLine("• /sticker : Tạo hoặc lấy link tải gói sticker/ảnh sticker");
         sb.AppendLine("• /lenh | /trogiup | /help | / : Xem danh sách tất cả các lệnh /");

@@ -12,6 +12,7 @@ public partial class AiReplyService
     private readonly KnowledgeBaseService _kb;
     private readonly WebPageReaderService _webReader;
     private readonly VideoDownloadService _videoDownloadService;
+    private readonly GoldPriceService _goldPriceService;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<AiReplyService> _logger;
 
@@ -68,6 +69,7 @@ public partial class AiReplyService
         KnowledgeBaseService kb,
         WebPageReaderService webReader,
         VideoDownloadService videoDownloadService,
+        GoldPriceService goldPriceService,
         IHttpClientFactory httpClientFactory,
         ILogger<AiReplyService> logger)
     {
@@ -75,6 +77,7 @@ public partial class AiReplyService
         _kb = kb;
         _webReader = webReader;
         _videoDownloadService = videoDownloadService;
+        _goldPriceService = goldPriceService;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
@@ -121,6 +124,7 @@ public partial class AiReplyService
                 senderName,
                 senderId,
                 isGroupChat,
+                isWebTest,
                 imageBytes,
                 imageMimeType,
                 ct);
@@ -1000,6 +1004,7 @@ public partial class AiReplyService
         string? senderName,
         string? senderId,
         bool isGroupChat,
+        bool isWebTest,
         byte[]? imageBytes,
         string? imageMimeType,
         CancellationToken ct)
@@ -1132,6 +1137,81 @@ public partial class AiReplyService
                 Images = [],
                 UsedAi = false,
                 AiProvider = "VideoDownload"
+            };
+        }
+
+        // Utility command: /giavang [bat [giờ] | tat | test] hoặc /vang
+        if (imageBytes is null && TryExtractCommandBody(cleanQuestion, ["/giavang", "/vang"], out var goldMatched, out var goldBody) && goldMatched)
+        {
+            var isOwnerOrTest = isWebTest ||
+                                (!string.IsNullOrWhiteSpace(config.AdminZaloChatId) &&
+                                 (string.Equals(senderId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal) ||
+                                  string.Equals(chatId, config.AdminZaloChatId.Trim(), StringComparison.Ordinal)));
+
+            var arg = (goldBody ?? string.Empty).Trim();
+            string goldReply;
+
+            if (arg.Equals("bat", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith("bat ", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith("on ", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!isOwnerOrTest)
+                {
+                    goldReply = "🔒 Chỉ chủ sở hữu Bot mới có quyền bật/tắt lịch báo giá vàng tự động.";
+                }
+                else
+                {
+                    config.EnableGoldPriceAlert = true;
+                    var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2 && int.TryParse(parts[1], out var customHour) && customHour >= 0 && customHour <= 23)
+                        config.GoldAlertHourVn = customHour;
+
+                    await _db.SaveConfigAsync(config, ct);
+                    goldReply = $"🔔 Đã BẬT báo giá vàng tự động lúc {Math.Clamp(config.GoldAlertHourVn, 0, 23):D2}:00 sáng (giờ VN) hằng ngày qua Zalo cho chủ bot.";
+                }
+            }
+            else if (arg.Equals("tat", StringComparison.OrdinalIgnoreCase) ||
+                     arg.Equals("off", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!isOwnerOrTest)
+                {
+                    goldReply = "🔒 Chỉ chủ sở hữu Bot mới có quyền bật/tắt lịch báo giá vàng tự động.";
+                }
+                else
+                {
+                    config.EnableGoldPriceAlert = false;
+                    await _db.SaveConfigAsync(config, ct);
+                    goldReply = "🔕 Đã TẮT thông báo giá vàng tự động hằng ngày.";
+                }
+            }
+            else if (arg.Equals("test", StringComparison.OrdinalIgnoreCase) ||
+                     arg.Equals("mau", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!isOwnerOrTest)
+                {
+                    goldReply = "🔒 Chỉ chủ sở hữu Bot mới dùng được chế độ xem trước bản tin sáng.";
+                }
+                else
+                {
+                    var snap = await _goldPriceService.FetchSnapshotAsync(ct);
+                    goldReply = snap is null
+                        ? "⚠️ Hiện chưa lấy được dữ liệu giá vàng để xem trước. Vui lòng thử lại sau."
+                        : _goldPriceService.FormatScheduledMorningAlert(snap, config.LastGoldSjcSellVnd, config.LastGoldRingSellVnd, DateTime.UtcNow.AddHours(7));
+                }
+            }
+            else
+            {
+                goldReply = await _goldPriceService.GetGoldPriceReportAsync(config, ct);
+            }
+
+            return new AiReplyResultDto
+            {
+                Reply = goldReply,
+                MatchedSources = [],
+                Images = [],
+                UsedAi = false,
+                AiProvider = "GoldPrice"
             };
         }
 
@@ -1795,6 +1875,7 @@ public partial class AiReplyService
             • /soan <ý chính> — Soạn nhanh tin nhắn Zalo / email / thông báo
             • /dich <nội dung> — Dịch nhanh Anh ↔ Việt chuẩn thuật ngữ
             • /taivideo <link> — Tải video không logo (TikTok, Douyin, Facebook, Instagram, YouTube Shorts) kèm link tải MP4 trực tiếp
+            • /giavang — Xem giá vàng SJC/Nhẫn 9999/Thế giới hôm nay (tự động báo lúc 08:00 sáng)
             • /tygia — Tra cứu tỷ giá ngoại tệ Vietcombank mới nhất
             • /gopy <ý tưởng> — Góp ý tính năng mới cho Bot (chờ chủ sở hữu duyệt)
             • /clear hoặc /moi — Mở mạch hội thoại mới | /mach — Xem mạch đang nhớ | /myid — Xem mã Zalo Chat ID
