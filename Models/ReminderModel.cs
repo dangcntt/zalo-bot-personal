@@ -26,7 +26,7 @@ public class ReminderModel
 
     public string Status { get; set; } = "Pending"; // Pending | Sent | Cancelled
 
-    public string RepeatRule { get; set; } = "None"; // None | Weekly
+    public string RepeatRule { get; set; } = "None"; // None | Daily | Weekly | Monthly
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
