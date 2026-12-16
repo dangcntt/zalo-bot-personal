@@ -108,8 +108,10 @@ app.Use(async (context, next) =>
                                  path.Equals("/api/bot/dev-jobs/callback", StringComparison.OrdinalIgnoreCase);
         var allowedVideoDownload = (HttpMethods.IsGet(method) || HttpMethods.IsHead(method)) &&
                                    path.StartsWith("/api/video/download/", StringComparison.OrdinalIgnoreCase);
+        var allowedStickerDownload = (HttpMethods.IsGet(method) || HttpMethods.IsHead(method)) &&
+                                     path.StartsWith("/api/sticker/download", StringComparison.OrdinalIgnoreCase);
 
-        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook && !allowedDevCallback && !allowedVideoDownload)
+        if (!allowedHealth && !allowedLogin && !allowedGuide && !allowedQuickReplyPage && !allowedQuickReplyApi && !allowedWebhook && !allowedDevCallback && !allowedVideoDownload && !allowedStickerDownload)
         {
             var authService = context.RequestServices.GetRequiredService<AdminAuthService>();
             var adminPassword = authService.GetConfiguredPassword(app.Configuration);
