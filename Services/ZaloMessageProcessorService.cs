@@ -17,6 +17,7 @@ public partial class ZaloMessageProcessorService
     private readonly ExchangeRateService _exchangeRate;
     private readonly D103Service _d103Service;
     private readonly DeployResultNotificationService _deployNotify;
+    private readonly ThatimApiService _thatimApi;
     private readonly ILogger<ZaloMessageProcessorService> _logger;
 
     private static readonly ConcurrentDictionary<string, DateTime> ProcessedMessageIds = new();
@@ -30,6 +31,7 @@ public partial class ZaloMessageProcessorService
         ExchangeRateService exchangeRate,
         D103Service d103Service,
         DeployResultNotificationService deployNotify,
+        ThatimApiService thatimApi,
         ILogger<ZaloMessageProcessorService> logger)
     {
         _db = db;
@@ -40,6 +42,7 @@ public partial class ZaloMessageProcessorService
         _exchangeRate = exchangeRate;
         _d103Service = d103Service;
         _deployNotify = deployNotify;
+        _thatimApi = thatimApi;
         _logger = logger;
     }
 
@@ -1023,6 +1026,17 @@ public partial class ZaloMessageProcessorService
             return res.DeletedCount > 0
                 ? $"🗑️ Đã xóa ghi chú #{codeNorm}."
                 : $"⚠️ Không tìm thấy ghi chú #{codeNorm} thuộc về bạn.";
+        }
+
+        // 7. /thatim — Tương tác API Thatim.vn (CHỈ dành cho chủ bot ở chat 1-1)
+        if (TryMatchSlashCommand(trimmed, ["/thatim"], out var thatimBody))
+        {
+            if (isGroup || !isAdminSender)
+            {
+                return "🔒 Lệnh /thatim chỉ dành cho chủ bot ở chat riêng 1-1 để bảo vệ số dư tài khoản.";
+            }
+
+            return await _thatimApi.HandleCommandAsync(config, incoming.ChatId, thatimBody, ct);
         }
 
         return await TryHandleDevWorkflowCommandAsync(config, incoming, trimmed, isGroup, isAdminSender, ct);

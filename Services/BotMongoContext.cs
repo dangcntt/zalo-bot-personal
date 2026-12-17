@@ -135,6 +135,9 @@ public class BotMongoContext
         var envAutoQuotaSaver = _configuration.GetValue<bool?>("ZaloBot:AutoQuotaSaver") ?? true;
         var envGitHubToken = _configuration["ZaloBot:GitHubToken"]?.Trim() ?? string.Empty;
         var envGitHubRepo = _configuration["ZaloBot:GitHubRepo"]?.Trim();
+        var envThatimApiKey = _configuration["ZaloBot:ThatimApiKey"]?.Trim()
+            ?? Environment.GetEnvironmentVariable("THATIM_API_KEY")?.Trim()
+            ?? string.Empty;
         var envEnableSendPhotos = _configuration.GetValue<bool?>("ZaloBot:EnableSendPhotos");
         var envEnableAdminEscalation = _configuration.GetValue<bool?>("ZaloBot:EnableAdminEscalation");
 
@@ -209,6 +212,11 @@ public class BotMongoContext
                 existing.GitHubRepo = string.IsNullOrWhiteSpace(envGitHubRepo) ? "dangcntt/zalo-bot-personal" : envGitHubRepo;
                 changed = true;
             }
+            if (string.IsNullOrWhiteSpace(existing.ThatimApiKey) && !string.IsNullOrWhiteSpace(envThatimApiKey))
+            {
+                existing.ThatimApiKey = envThatimApiKey;
+                changed = true;
+            }
 
             if (changed)
             {
@@ -248,6 +256,7 @@ public class BotMongoContext
             EnableAdminEscalation = envEnableAdminEscalation ?? !isPersonal,
             GitHubToken = envGitHubToken,
             GitHubRepo = string.IsNullOrWhiteSpace(envGitHubRepo) ? "dangcntt/zalo-bot-personal" : envGitHubRepo,
+            ThatimApiKey = envThatimApiKey,
             UpdatedAt = DateTime.UtcNow
         };
 

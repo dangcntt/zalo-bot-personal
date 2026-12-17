@@ -1390,6 +1390,12 @@
                 <input type="password" id="cfgGitHubToken" placeholder="Dán github_pat_... (quyền Actions + Contents + PR cho đúng repo)" autocomplete="off" />
                 <div class="hint">Hiện tại: <span id="lblGitHubMasked">Chưa cấu hình</span> · <a href="#" id="lnkClearGitHub" style="color:var(--danger)">Xóa Token</a></div>
               </div>
+
+              <div class="field">
+                <label for="cfgThatimApiKey">Thatim.vn API Key (Seeding & Premium) <span id="lblThatimStatus" class="badge badge-warn" style="margin-left:6px">Chưa gắn</span></label>
+                <input type="password" id="cfgThatimApiKey" placeholder="Dán API Key Thatim.vn (hoặc dùng biến môi trường THATIM_API_KEY)" autocomplete="off" />
+                <div class="hint">Hiện tại: <span id="lblThatimMasked">Chưa cấu hình</span> · <a href="#" id="lnkClearThatim" style="color:var(--danger)">Xóa Key</a></div>
+              </div>
             </div>
 
             <div class="field">
@@ -1832,6 +1838,7 @@
     let clearGeminiRequested = false;
     let clearOpenRouterRequested = false;
     let clearGitHubRequested = false;
+    let clearThatimRequested = false;
 
     async function loadConfig() {
       try {
@@ -1840,6 +1847,7 @@
         clearGeminiRequested = false;
         clearOpenRouterRequested = false;
         clearGitHubRequested = false;
+        clearThatimRequested = false;
         $('cfgBotMode').value = c.botMode || 'Hscbcc';
         $('cfgAllowedChatIds').value = c.allowedChatIds || '';
         $('cfgGeminiKey').value = '';
@@ -1847,6 +1855,7 @@
         $('cfgBotToken').value = '';
         $('cfgWebhookSecret').value = '';
         $('cfgGitHubToken').value = '';
+        $('cfgThatimApiKey').value = '';
         $('cfgGitHubRepo').value = c.gitHubRepo || 'dangcntt/zalo-bot-personal';
         setGeminiModelValue(c.geminiModel || 'gemini-3.6-flash');
         $('cfgOpenRouterModel').value = c.openRouterModel || 'openrouter/free';
@@ -1882,6 +1891,10 @@
         $('lblGitHubStatus').className = c.hasGitHubToken ? 'badge badge-ok' : 'badge badge-warn';
         $('lblGitHubStatus').textContent = c.hasGitHubToken ? 'Đã kích hoạt' : 'Chưa gắn';
         $('lblGitHubMasked').textContent = c.hasGitHubToken ? (c.gitHubTokenMasked || 'Đã cấu hình') : 'Chưa cấu hình';
+
+        $('lblThatimStatus').className = c.hasThatimApiKey ? 'badge badge-ok' : 'badge badge-warn';
+        $('lblThatimStatus').textContent = c.hasThatimApiKey ? 'Đã kích hoạt' : 'Chưa gắn';
+        $('lblThatimMasked').textContent = c.hasThatimApiKey ? (c.thatimApiKeyMasked || 'Đã cấu hình') : 'Chưa cấu hình';
       } catch (e) { console.error(e); }
     }
 
@@ -1948,6 +1961,14 @@
       showToast('Bấm "Lưu cấu hình" để xác nhận xóa GitHub Token.');
     });
 
+    $('lnkClearThatim').addEventListener('click', (e) => {
+      e.preventDefault();
+      clearThatimRequested = true;
+      $('cfgThatimApiKey').value = '';
+      $('lblThatimMasked').textContent = 'Sẽ xóa khi bấm Lưu cấu hình';
+      showToast('Bấm "Lưu cấu hình" để xác nhận xóa Thatim API Key.');
+    });
+
     $('btnSaveConfig').addEventListener('click', async () => {
       const payload = {
         botMode: $('cfgBotMode').value,
@@ -1972,6 +1993,8 @@
         gitHubRepo: $('cfgGitHubRepo').value.trim(),
         gitHubToken: $('cfgGitHubToken').value.trim() || null,
         clearGitHubToken: clearGitHubRequested,
+        thatimApiKey: $('cfgThatimApiKey').value.trim() || null,
+        clearThatimApiKey: clearThatimRequested,
         systemPrompt: $('cfgSystemPrompt').value,
         welcomeMessage: $('cfgWelcome').value,
         fallbackMessage: $('cfgFallback').value

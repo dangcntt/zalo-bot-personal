@@ -184,6 +184,8 @@ public class BotController : ControllerBase
             hasGitHubToken = !string.IsNullOrWhiteSpace(config.GitHubToken),
             gitHubTokenMasked = MaskSecret(config.GitHubToken),
             gitHubRepo = config.GitHubRepo,
+            hasThatimApiKey = !string.IsNullOrWhiteSpace(config.ThatimApiKey),
+            thatimApiKeyMasked = MaskSecret(config.ThatimApiKey),
             updatedAt = config.UpdatedAt
         });
     }
@@ -311,6 +313,11 @@ public class BotController : ControllerBase
                 ? "dangcntt/zalo-bot-personal"
                 : normalizedRepo;
         }
+
+        if (dto.ClearThatimApiKey)
+            config.ThatimApiKey = string.Empty;
+        else if (!string.IsNullOrWhiteSpace(dto.ThatimApiKey))
+            config.ThatimApiKey = dto.ThatimApiKey.Trim();
 
         await _db.SaveConfigAsync(config, ct);
 

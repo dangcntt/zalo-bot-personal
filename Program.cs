@@ -54,7 +54,13 @@ builder.Services.AddHttpClient("ExchangeRateClient", client =>
     client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
 });
 
+builder.Services.AddHttpClient("ThatimClient", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(25);
+});
+
 builder.Services.AddSingleton<ExchangeRateService>();
+builder.Services.AddSingleton<ThatimApiService>();
 builder.Services.AddSingleton<GoldPriceService>();
 builder.Services.AddSingleton<GitHubDevAgentService>();
 builder.Services.AddSingleton<D103Service>();

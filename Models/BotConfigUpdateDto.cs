@@ -51,4 +51,8 @@ public class BotConfigUpdateDto
     public bool ClearGitHubToken { get; set; }
 
     public string? GitHubRepo { get; set; }
+
+    public string? ThatimApiKey { get; set; }
+
+    public bool ClearThatimApiKey { get; set; }
 }
